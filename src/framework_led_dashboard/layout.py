@@ -7,6 +7,11 @@ display.json next to the other live settings.
 Widgets (JSON form in brackets):
   weather      the animated weather icon, 10 rows          {"kind": "weather"}
   temperature  a number, 5 rows; source cpu, gpu, outside  {"kind": "temperature", "source": "cpu"}
+  clock        the time, hours over minutes with a colon   {"kind": "clock", "style": "24h",
+               lying between them; style 24h or 12h;        "colon_space": "both",
+               an empty row above the colon, below it,      "meridiem": true}
+               both (13 rows) or none (11 rows); on a
+               12-hour clock an A or a P, unless turned off
   bars         three vertical bars, resizable, each with   {"kind": "bars", "bars": [...], "height": 15,
                the rule it blinks by                        "blink": [{"when": "below", "percent": 10}, ...]}
   equalizer    the sound spectrum, resizable               {"kind": "equalizer", "height": 11}
@@ -24,10 +29,13 @@ from .frame import FRAME_HEIGHT
 from .pixel_font import GLYPH_HEIGHT
 from .weather_icons import ICON_HEIGHT
 
-WIDGET_KINDS = ("weather", "temperature", "bars", "equalizer", "separator")
+WIDGET_KINDS = ("weather", "temperature", "clock", "bars", "equalizer", "separator")
 BLINK_WHEN = ("never", "above", "below")
 TEMPERATURE_SOURCES = ("cpu", "gpu", "outside")
 SEPARATOR_STYLES = ("line", "space")
+CLOCK_STYLES = ("24h", "12h")
+# Where the clock's colon has an empty row next to it.
+COLON_SPACES = ("both", "above", "below", "none")
 SIDES = ("left", "right")
 
 WEATHER_HEIGHT = ICON_HEIGHT
@@ -39,6 +47,16 @@ MIN_SPACE_HEIGHT = 1
 MAX_WIDGETS_PER_PANEL = 16
 
 _FIXED_HEIGHTS = {"weather": WEATHER_HEIGHT, "temperature": TEMPERATURE_HEIGHT}
+
+
+def colon_rows(colon_space: str) -> tuple[int, int]:
+    """Empty rows (above, below) the clock's colon."""
+    return int(colon_space in ("both", "above")), int(colon_space in ("both", "below"))
+
+
+def clock_height(colon_space: str) -> int:
+    """Hours, the colon's row with its empty rows, minutes."""
+    return 2 * GLYPH_HEIGHT + 1 + sum(colon_rows(colon_space))
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,7 +109,9 @@ class Widget:
     height: int
     source: str = ""  # temperature
     bars: tuple[str, ...] = ()  # bars
-    style: str = ""  # separator
+    style: str = ""  # separator: line or space; clock: 24h or 12h
+    colon_space: str = ""  # clock: empty rows next to the colon
+    meridiem: bool = False  # clock: an A or a P left of the hours when it is a 12-hour clock
     blink: tuple[BlinkRule, ...] = ()  # bars: one rule per bar
 
     def __post_init__(self) -> None:
@@ -112,6 +132,17 @@ class Widget:
                 isinstance(rule, BlinkRule) for rule in self.blink
             ):
                 raise ValueError(f"bars need one blink rule per bar ({len(self.bars)})")
+        if self.kind == "clock" and self.style not in CLOCK_STYLES:
+            raise ValueError(
+                f"clock style must be one of {', '.join(CLOCK_STYLES)}, got {self.style!r}"
+            )
+        if not isinstance(self.meridiem, bool):
+            raise TypeError("clock meridiem must be true or false")
+        if self.kind == "clock" and self.colon_space not in COLON_SPACES:
+            raise ValueError(
+                f"clock colon_space must be one of {', '.join(COLON_SPACES)}, "
+                f"got {self.colon_space!r}"
+            )
         if self.kind == "separator" and self.style not in SEPARATOR_STYLES:
             raise ValueError(
                 f"separator style must be one of {', '.join(SEPARATOR_STYLES)}, got {self.style!r}"
@@ -127,6 +158,9 @@ class Widget:
         if self.kind in _FIXED_HEIGHTS:
             fixed = _FIXED_HEIGHTS[self.kind]
             return fixed, fixed
+        if self.kind == "clock":
+            rows = clock_height(self.colon_space)
+            return rows, rows
         if self.kind == "separator":
             if self.style == "line":
                 return LINE_HEIGHT, LINE_HEIGHT
@@ -146,11 +180,23 @@ class Widget:
             )
         if self.kind == "separator":
             return "Line" if self.style == "line" else "Space"
-        return {"weather": "Weather icon", "bars": "Bars", "equalizer": "Equalizer"}[self.kind]
+        return {
+            "weather": "Weather icon",
+            "clock": "Clock",
+            "bars": "Bars",
+            "equalizer": "Equalizer",
+        }[self.kind]
 
     def to_json(self) -> dict[str, object]:
         if self.kind == "temperature":
             return {"kind": self.kind, "source": self.source}
+        if self.kind == "clock":
+            return {
+                "kind": self.kind,
+                "style": self.style,
+                "colon_space": self.colon_space,
+                "meridiem": self.meridiem,
+            }
         if self.kind == "bars":
             return {
                 "kind": self.kind,
@@ -173,6 +219,21 @@ def weather() -> Widget:
 
 def temperature(source: str) -> Widget:
     return Widget("temperature", TEMPERATURE_HEIGHT, source=source)
+
+
+def clock(style: str = "24h", colon_space: str = "both", meridiem: bool = True) -> Widget:
+    """`meridiem` matters to a 12-hour clock only: whether it says A or P."""
+    if colon_space not in COLON_SPACES:  # before it is asked for a height
+        raise ValueError(
+            f"clock colon_space must be one of {', '.join(COLON_SPACES)}, got {colon_space!r}"
+        )
+    return Widget(
+        "clock",
+        clock_height(colon_space),
+        style=style,
+        colon_space=colon_space,
+        meridiem=meridiem,
+    )
 
 
 def bars(
@@ -206,6 +267,7 @@ def widget_from_json(raw: object) -> Widget:
     allowed = {
         "weather": {"kind"},
         "temperature": {"kind", "source"},
+        "clock": {"kind", "style", "colon_space", "meridiem"},
         "bars": {"kind", "bars", "height", "blink"},
         "equalizer": {"kind", "height"},
         "separator": {"kind", "style", "height"},
@@ -219,6 +281,12 @@ def widget_from_json(raw: object) -> Widget:
         return weather()
     if kind == "temperature":
         return temperature(_string(raw.get("source"), "temperature source"))
+    if kind == "clock":
+        return clock(
+            _string(raw.get("style", "24h"), "clock style"),
+            _string(raw.get("colon_space", "both"), "clock colon_space"),
+            raw.get("meridiem", True),  # type: ignore[arg-type]
+        )
     if kind == "bars":
         sources = raw.get("bars")
         if not isinstance(sources, list):

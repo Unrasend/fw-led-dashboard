@@ -9,6 +9,7 @@ from framework_led_dashboard.frame import FRAME_WIDTH, FramePixels
 from framework_led_dashboard.layout import (
     DEFAULT_LAYOUT,
     bars,
+    clock,
     equalizer,
     line,
     space,
@@ -18,7 +19,10 @@ from framework_led_dashboard.panel_render import (
     UNKNOWN_INTENSITY,
     VALUE_INTENSITY,
     PanelData,
+    colon_on,
+    format_clock,
     format_temperature,
+    meridiem,
     render_panel,
 )
 from framework_led_dashboard.system_metrics import SystemMetrics
@@ -31,6 +35,188 @@ METRICS = SystemMetrics(battery_percent=80, cpu_percent=35, ram_used_percent=60)
 def rows(frame: FramePixels, first: int, last: int) -> list[str]:
     symbols = {0: ".", UNKNOWN_INTENSITY: "?", VALUE_INTENSITY: "#"}
     return ["".join(symbols.get(value, "+") for value in frame[y]) for y in range(first, last + 1)]
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "style", "expected"),
+    [
+        (9, 5, "24h", ("09", "05")),
+        (0, 0, "24h", ("00", "00")),
+        (23, 59, "24h", ("23", "59")),
+        (9, 5, "12h", ("9", "05")),
+        (0, 30, "12h", ("12", "30")),  # midnight
+        (12, 0, "12h", ("12", "00")),  # noon
+        (13, 7, "12h", ("1", "07")),
+        (23, 59, "12h", ("11", "59")),
+    ],
+)
+def test_format_clock(hour: int, minute: int, style: str, expected: tuple[str, str]) -> None:
+    assert format_clock(hour, minute, style) == expected
+
+
+def test_clock_draws_the_hours_over_the_minutes_with_a_colon_lying_between() -> None:
+    frame = render_panel((space(1), clock()), PanelData(time_of_day=(19, 42, 10))).snapshot()
+
+    assert rows(frame, 0, 14) == [
+        ".........",
+        "..#..###.",
+        ".##..#.#.",
+        "..#..###.",
+        "..#....#.",
+        ".###.###.",
+        ".........",
+        "...#.#...",
+        ".........",
+        ".#.#.###.",
+        ".#.#...#.",
+        ".###.###.",
+        "...#.#...",
+        "...#.###.",
+        ".........",
+    ]
+
+
+def test_the_colon_is_lit_for_a_second_and_dark_for_a_second() -> None:
+    assert [colon_on(second) for second in (0, 1, 2, 3, 58, 59)] == [
+        True, False, True, False, True, False,
+    ]
+    lit = render_panel((clock(),), PanelData(time_of_day=(19, 42, 10))).snapshot()
+    dark = render_panel((clock(),), PanelData(time_of_day=(19, 42, 11))).snapshot()
+
+    assert rows(lit, 5, 7) == [".........", "...#.#...", "........."]
+    assert rows(dark, 5, 7) == [".........", ".........", "........."]
+    # Nothing else moves with the seconds.
+    assert lit[:5] == dark[:5] and lit[8:] == dark[8:]
+
+
+@pytest.mark.parametrize(
+    ("colon_space", "between"),
+    [
+        ("both", [".........", "...#.#...", "........."]),
+        ("above", [".........", "...#.#..."]),
+        ("below", ["...#.#...", "........."]),
+        ("none", ["...#.#..."]),
+    ],
+)
+def test_the_colon_keeps_only_the_empty_rows_it_is_given(
+    colon_space: str, between: list[str]
+) -> None:
+    widget = clock("24h", colon_space)
+    frame = render_panel((widget,), PanelData(time_of_day=(19, 42, 10))).snapshot()
+    spaced = render_panel((clock(),), PanelData(time_of_day=(19, 42, 10))).snapshot()
+
+    assert rows(frame, 5, 5 + len(between) - 1) == between
+    # The hours do not move; the minutes follow right after.
+    assert frame[:5] == spaced[:5]
+    assert frame[5 + len(between) : widget.height] == spaced[8:13]
+    assert rows(frame, widget.height, widget.height) == ["........."]
+
+
+def test_a_12_hour_clock_has_a_p_next_to_a_one_digit_hour_in_the_middle() -> None:
+    frame = render_panel((clock("12h"),), PanelData(time_of_day=(19, 42, 10))).snapshot()
+
+    assert rows(frame, 0, 12) == [
+        ".###.###.",
+        ".#.#...#.",
+        ".###..#..",
+        ".#....#..",
+        ".#....#..",
+        ".........",
+        "...#.#...",
+        ".........",
+        ".#.#.###.",
+        ".#.#...#.",
+        ".###.###.",
+        "...#.#...",
+        "...#.###.",
+    ]
+
+
+def test_from_ten_on_the_hours_take_all_nine_columns_and_the_1_only_one() -> None:
+    frame = render_panel((clock("12h"),), PanelData(time_of_day=(10, 5, 1))).snapshot()
+
+    assert rows(frame, 0, 4) == [
+        ".#..#.###",
+        "#.#.#.#.#",
+        "###.#.#.#",
+        "#.#.#.#.#",
+        "#.#.#.###",
+    ]
+    assert rows(frame, 8, 12)[0] == ".###.###."  # the minutes stay in the middle
+
+
+@pytest.mark.parametrize("style", ["24h", "12h"])
+@pytest.mark.parametrize("letter", [True, False])
+@pytest.mark.parametrize("hour", [0, 7, 9, 10, 12, 19, 23])
+def test_every_line_of_the_clock_is_centred(style: str, letter: bool, hour: int) -> None:
+    widget = clock(style, meridiem=letter)
+    frame = render_panel((widget,), PanelData(time_of_day=(hour, 48, 0))).snapshot()
+
+    for first, last in ((0, 4), (8, 12)):  # the hours, the minutes
+        used = [x for x in range(FRAME_WIDTH) if any(frame[y][x] for y in range(first, last + 1))]
+        assert used[0] == FRAME_WIDTH - 1 - used[-1], (first, used)
+
+
+@pytest.mark.parametrize(
+    ("hour", "letter"), [(0, "A"), (1, "A"), (11, "A"), (12, "P"), (13, "P"), (23, "P")]
+)
+def test_meridiem_is_a_until_noon_and_p_from_noon_on(hour: int, letter: str) -> None:
+    assert meridiem(hour) == letter
+
+
+def test_a_12_hour_clock_without_the_letter_is_laid_out_like_the_24_hour_one() -> None:
+    plain = clock("12h", meridiem=False)
+    evening = render_panel((plain,), PanelData(time_of_day=(19, 42, 10))).snapshot()
+    late = render_panel((plain,), PanelData(time_of_day=(22, 42, 10))).snapshot()
+    twenty_four = render_panel((clock("24h"),), PanelData(time_of_day=(10, 42, 10))).snapshot()
+
+    # A one-digit hour stands alone in the middle.
+    assert rows(evening, 0, 4) == [
+        "...###...",
+        ".....#...",
+        "....#....",
+        "....#....",
+        "....#....",
+    ]
+    assert late == twenty_four  # 10 o'clock: the same digits in the same columns
+    assert evening[5:] == twenty_four[5:]  # the colon and the minutes do not move
+
+
+def test_the_letter_setting_means_nothing_to_a_24_hour_clock() -> None:
+    data = PanelData(time_of_day=(19, 42, 10))
+
+    assert render_panel((clock("24h", meridiem=False),), data).snapshot() == (
+        render_panel((clock("24h", meridiem=True),), data).snapshot()
+    )
+
+
+def test_the_letter_is_as_bright_as_the_digits_and_a_24_hour_clock_has_none() -> None:
+    twelve = render_panel((clock("12h"),), PanelData(time_of_day=(19, 42, 10))).snapshot()
+    twenty_four = render_panel((clock("24h"),), PanelData(time_of_day=(19, 42, 10))).snapshot()
+
+    assert {value for row in twelve for value in row} == {0, VALUE_INTENSITY}
+    assert rows(twenty_four, 0, 4) == [
+        "..#..###.",
+        ".##..#.#.",
+        "..#..###.",
+        "..#....#.",
+        ".###.###.",
+    ]
+
+
+def test_a_clock_without_the_time_shows_dim_dashes_and_no_colon() -> None:
+    unknown = render_panel((clock(),), PanelData()).snapshot()
+
+    assert rows(unknown, 0, 12)[2] == ".???.???."
+    assert rows(unknown, 0, 12)[6] == "........."
+    assert rows(unknown, 0, 12)[10] == ".???.???."
+
+
+def test_the_clock_does_not_blink_with_the_alerts() -> None:
+    data = PanelData(time_of_day=(8, 15, 0), alerts=AlertState(cpu_temperature=True))
+    lit = render_panel((clock(),), data, blink_on=True).snapshot()
+
+    assert render_panel((clock(),), data, blink_on=False).snapshot() == lit
 
 
 def test_widgets_stack_from_the_top_and_a_line_lights_a_full_row() -> None:

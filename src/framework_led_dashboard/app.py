@@ -155,9 +155,13 @@ def render_side(
     snapshot: DashboardSnapshot,
     spectrum: Spectrum | None,
     elapsed: float,
+    *,
+    time_of_day: tuple[int, int, int] | None = None,
 ) -> FramePixels:
     """The frame for the physical panel on `side`. Its equalizer shows that side's channel and,
-    on the left, runs mirrored so the bass of both modules meets in the middle."""
+    on the left, runs mirrored so the bass of both modules meets in the middle. `time_of_day`
+    is the local (hour, minute, second) a clock widget shows; without it the clock shows
+    dashes."""
     return render_panel(
         settings.widgets_on(side),
         PanelData(
@@ -167,6 +171,7 @@ def render_side(
             weather=snapshot.weather,
             alerts=snapshot.alerts,
             blinking_bars=snapshot.blinking_bars,
+            time_of_day=time_of_day,
         ),
         spectrum=None if spectrum is None else spectrum.side(side),
         mirrored=side == "left",
@@ -597,7 +602,15 @@ def build_dashboard(config: DashboardConfig) -> Dashboard:
     started = time.monotonic()
 
     def render(side: str, now: float) -> FramePixels:
-        return render_side(side, store.current(), state.snapshot(), sound.levels(), now - started)
+        local = time.localtime()  # read anew for every frame: it follows a time zone change
+        return render_side(
+            side,
+            store.current(),
+            state.snapshot(),
+            sound.levels(),
+            now - started,
+            time_of_day=(local.tm_hour, local.tm_min, local.tm_sec),
+        )
 
     def current_frames() -> dict[str, FramePixels]:
         now = time.monotonic()

@@ -10,6 +10,7 @@ from framework_led_dashboard.layout import (
     bars,
     classic_left,
     classic_right,
+    clock,
     default_layout,
     equalizer,
     layout_from_json,
@@ -56,10 +57,53 @@ def test_default_layout_keeps_the_bar_sources_it_is_given() -> None:
 @pytest.mark.parametrize(
     "widget",
     [weather(), temperature("cpu"), temperature("gpu"), temperature("outside"),
+     clock(), clock("12h"), clock("12h", "none"), clock(colon_space="above"),
+     clock("12h", meridiem=False),
      bars(("disk", "gpu", "ram"), 7), equalizer(4), line(), space(3)],
 )
 def test_widgets_survive_a_json_round_trip(widget: Widget) -> None:
     assert widget_from_json(widget.to_json()) == widget
+
+
+def test_a_clock_is_thirteen_rows_of_hours_over_minutes_and_24_hour_unless_told() -> None:
+    widget = widget_from_json({"kind": "clock"})
+
+    assert widget == clock("24h")
+    assert (widget.height, widget.resizable, widget.label) == (13, False, "Clock")
+    assert widget.to_json() == {
+        "kind": "clock",
+        "style": "24h",
+        "colon_space": "both",
+        "meridiem": True,
+    }
+    with pytest.raises(ValueError, match="13 rows"):
+        Widget("clock", 11, style="24h", colon_space="both")
+
+
+def test_a_clock_says_a_or_p_unless_that_is_turned_off() -> None:
+    assert widget_from_json({"kind": "clock", "style": "12h"}).meridiem is True
+    plain = widget_from_json({"kind": "clock", "style": "12h", "meridiem": False})
+
+    assert plain == clock("12h", meridiem=False) and plain != clock("12h")
+    assert widget_from_json(plain.to_json()) == plain
+    with pytest.raises(TypeError, match="meridiem"):
+        widget_from_json({"kind": "clock", "style": "12h", "meridiem": "pm"})
+
+
+@pytest.mark.parametrize(
+    ("colon_space", "height"), [("both", 13), ("above", 12), ("below", 12), ("none", 11)]
+)
+def test_a_clock_is_as_high_as_the_empty_rows_next_to_its_colon(
+    colon_space: str, height: int
+) -> None:
+    widget = clock("12h", colon_space)
+
+    assert (widget.height, widget.height_range, widget.resizable) == (
+        height, (height, height), False,
+    )
+    assert widget_from_json({"kind": "clock", "style": "12h", "colon_space": colon_space}) == (
+        widget
+    )
 
 
 def test_layout_survives_a_json_round_trip() -> None:
@@ -71,7 +115,12 @@ def test_layout_survives_a_json_round_trip() -> None:
     [
         ("weather", "JSON object"),
         ({"source": "cpu"}, "kind"),
-        ({"kind": "clock"}, "clock"),
+        ({"kind": "calendar"}, "calendar"),
+        ({"kind": "clock", "style": "binary"}, "clock style"),
+        ({"kind": "clock", "style": 24}, "clock style"),
+        ({"kind": "clock", "height": 5}, "unknown fields: height"),
+        ({"kind": "clock", "colon_space": "wide"}, "colon_space"),
+        ({"kind": "clock", "colon_space": 1}, "colon_space"),
         ({"kind": "weather", "height": 3}, "unknown fields: height"),
         ({"kind": "temperature", "source": "fan"}, "source"),
         ({"kind": "temperature"}, "temperature source"),

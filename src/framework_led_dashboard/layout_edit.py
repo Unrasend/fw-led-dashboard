@@ -16,6 +16,7 @@ from .layout import (
     Layout,
     Widget,
     bars,
+    clock,
     equalizer,
     line,
     placed,
@@ -25,10 +26,11 @@ from .layout import (
     weather,
 )
 
-ADDABLE = ("weather", "temperature", "bars", "equalizer", "line", "space")
+ADDABLE = ("weather", "temperature", "clock", "bars", "equalizer", "line", "space")
 ADD_LABELS = {
     "weather": "Weather icon",
     "temperature": "Temperature",
+    "clock": "Clock",
     "bars": "Bars",
     "equalizer": "Equalizer",
     "line": "Line",
@@ -75,6 +77,9 @@ def new_widget(kind: str, room: int) -> Widget:
         return weather()
     if kind == "temperature":
         return temperature("cpu")
+    if kind == "clock":
+        # With the empty rows next to its colon if they fit, else without them.
+        return clock(colon_space="both" if room >= clock().height else "none")
     if kind == "line":
         return line()
     if kind == "space":
@@ -104,6 +109,26 @@ def can_add(layout: Layout, side: str, kind: str) -> str | None:
             "Remove a widget or make bars, the equalizer or a space smaller."
         )
     return None
+
+
+def add_hint(layout: Layout, side: str, *, module: str | None, below_selected: bool) -> str:
+    """The line under the "Add widget" buttons: where a new widget goes, or why none can be
+    added. `module` is the module that shows `side` ("left" or "right"); None with a single
+    module, which needs no name."""
+    room = free_rows(layout.side(side))
+    blocked = [kind for kind in ADDABLE if can_add(layout, side, kind) is not None]
+    if len(blocked) == len(ADDABLE):
+        name = f"The {module} module" if module else "The module"
+        return (
+            f"{name} is full. To add a widget, remove one or make bars, the equalizer or a "
+            "space smaller."
+        )
+    where = "below the selected widget" if below_selected else "at the bottom"
+    hint = f"Adds to the {module} module, {where}." if module else f"Adds {where}."
+    if any(minimum_height(kind) > room for kind in blocked):
+        rows = "row" if room == 1 else "rows"
+        hint += f" The greyed-out ones need more than the {room} free {rows} it has."
+    return hint
 
 
 def merge_spaces(widgets: Sequence[Widget], keep: int = -1) -> tuple[list[Widget], int]:

@@ -703,3 +703,13 @@ def test_install_script_offers_docker_and_native_and_removes_the_image_on_uninst
     assert "remove_docker_images" in _function_body(text, "uninstall")
     assert "docker network rm framework-led-dashboard" in _function_body(text, "uninstall")
     assert 'docker build --network host --tag "$DOCKER_IMAGE:$VERSION"' in text
+
+
+def test_docker_image_knows_time_zones_so_the_clock_is_not_in_utc() -> None:
+    # The wrapper passes the desktop's zone by name (TZ=Europe/Prague); without the zone
+    # database in the image that name means nothing and the clock widget shows UTC.
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    wrapper = DOCKER_WRAPPER.read_text(encoding="utf-8")
+
+    assert re.search(r"^RUN apk add .*\btzdata\b", dockerfile, flags=re.MULTILINE)
+    assert 'COMMAND+=(--env "TZ=$zone")' in wrapper

@@ -41,6 +41,7 @@ from framework_led_dashboard.layout import (
     bars,
     classic_left,
     classic_right,
+    clock,
     equalizer,
     temperature,
     weather,
@@ -176,6 +177,24 @@ def test_panel_targets_stay_physical_when_the_config_swaps_panels() -> None:
     )
 
     assert panel_targets(swapped) == {"left": "L", "right": "R"}
+
+
+def test_render_side_gives_the_clock_the_time_it_is_told() -> None:
+    settings = DisplaySettings(40, layout=Layout(left=(clock(),), right=(clock("12h"),)))
+    snapshot = DashboardSnapshot()
+
+    left = render_side("left", settings, snapshot, None, 0.0, time_of_day=(21, 5, 0))
+    right = render_side("right", settings, snapshot, None, 0.0, time_of_day=(21, 5, 0))
+
+    assert left == render_panel((clock(),), PanelData(time_of_day=(21, 5, 0))).snapshot()
+    assert right == render_panel((clock("12h"),), PanelData(time_of_day=(21, 5, 0))).snapshot()
+    assert left != render_side("left", settings, snapshot, None, 0.0, time_of_day=(21, 6, 0))
+    # The colon comes and goes with the seconds.
+    assert left != render_side("left", settings, snapshot, None, 0.0, time_of_day=(21, 5, 1))
+    # Without a time (the demo page, the screenshots) the clock shows dashes.
+    assert render_side("left", settings, snapshot, None, 0.0) == (
+        render_panel((clock(),), PanelData()).snapshot()
+    )
 
 
 @pytest.mark.parametrize("side", ["left", "right"])

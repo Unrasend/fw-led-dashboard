@@ -11,6 +11,12 @@ to select it and change its settings on the right; drag it up or down or onto th
 drag it into empty rows to place it there; drag the top or bottom edge of bars, the equalizer
 or a space to resize it. Every change is applied at once and the dashboard keeps it.
 
+What the widgets are and how they are arranged (the layout, the equalizer's sound, the CPU
+alert) is only tried out at first: the panels show every change at once, as a preview, and
+Save keeps it; Cancel goes back to what was saved, and Undo (Ctrl+Z) takes back one change
+at a time, which Redo (Ctrl+Shift+Z, Ctrl+Y) does again. On/off, brightness, the swap and the modules' own switches are kept at once, like
+in the tray.
+
 The bottom line names this version and, when update_check finds a newer release, offers an
 "Update to X…" button that opens the README's update section in the browser; nothing is
 installed from here.
@@ -18,6 +24,7 @@ installed from here.
 
 from __future__ import annotations
 
+import math
 import signal
 import sys
 import threading
@@ -43,6 +50,8 @@ from .layout import (
     BlinkRule,
     Layout,
     Widget,
+    clock,
+    colon_rows,
     default_blink,
     default_layout,
     placed,
@@ -50,6 +59,7 @@ from .layout import (
 from .layout_edit import (
     ADD_LABELS,
     ADDABLE,
+    add_hint,
     can_add,
     drop_index,
     free_at,
@@ -78,6 +88,14 @@ GAP = 44  # between the two modules
 LABEL_HEIGHT = 26
 PANEL_WIDTH = FRAME_WIDTH * PITCH
 PANEL_HEIGHT = FRAME_HEIGHT * PITCH
+# The "Add widget" buttons, a row each: what you read, what moves, what separates.
+ADD_ROWS = (("weather", "temperature", "clock"), ("bars", "equalizer"), ("line", "space"))
+ADD_GRID_COLUMNS = 6  # divides evenly by a row of three and a row of two
+# Tried out on the panels first and kept by Save; every other setting is kept at once.
+PREVIEW_FIELDS = frozenset({"layout", "audio_source", "cpu_alert_celsius"})
+UNDO_LIMIT = 100
+UNDO_JOIN_SECONDS = 1.0  # a drag or a run of clicks on a number is one step to undo
+COLON_SPACES = {(1, 1): "both", (1, 0): "above", (0, 1): "below", (0, 0): "none"}
 DIMMED_LEVEL = 0.3  # how bright a module that is switched off is drawn
 EDGE_GRAB = 5  # how close to a bottom edge a press starts a resize
 DRAG_THRESHOLD = 4
@@ -96,6 +114,12 @@ TEMPERATURE_HINTS = {
     "outside": "From the weather. The dot after the number marks it as the outside "
     "temperature.",
 }
+CLOCK_LABELS = {"24h": "24-hour", "12h": "12-hour"}
+CLOCK_HINT = (
+    "Hours over minutes, by the system clock and time zone. The colon between them lies on its "
+    "side and comes and goes with the seconds, half as fast as a critical value blinks. "
+    "Without the empty rows the clock is 11 rows high instead of 13."
+)
 SOUND_LABELS = {"microphone": "Microphone", "system": "System sound"}
 SOUND_HINT = (
     "System sound is what the laptop plays. With an equalizer on both modules it is shown "
@@ -107,6 +131,8 @@ BLINK_HINT = (
     "A bar blinks while its value meets its rule, and stops once it is 2 points back."
 )
 Selection = tuple[str, int]  # (layout side, index)
+# What Undo and Redo move between: (layout, equalizer sound, CPU alert, selection).
+UndoState = tuple[Layout, str, float, "Selection | None"]
 
 
 def _rgb(hex_color: str) -> tuple[float, float, float]:
@@ -447,9 +473,14 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self._flash_message = ""
         self._inspector_source: int | None = None
         self._resize_base: Layout | None = None  # the layout when a resize drag started
+        # What to go back to on Undo, and forward again to on Redo.
+        self._undo: list[UndoState] = []
+        self._redo: list[UndoState] = []
+        self._undo_joined_at = -math.inf
         self.set_icon(icon_pixbuf("on", 64))
         self.set_resizable(False)
         self.connect("key-press-event", self._on_key)
+        self.connect("delete-event", self._on_delete)
         self.connect("destroy", self._on_destroy)
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=18)
@@ -540,11 +571,14 @@ class SettingsWindow(Gtk.ApplicationWindow):
         column.pack_start(_caption("Add widget"), False, False, 0)
         buttons = Gtk.Grid(row_spacing=6, column_spacing=6, column_homogeneous=True)
         self._add_buttons: dict[str, Gtk.Button] = {}
-        for position, kind in enumerate(ADDABLE):
-            button = Gtk.Button(label=ADD_LABELS[kind])
-            button.connect("clicked", self._on_add, kind)
-            buttons.attach(button, position % 3, position // 3, 1, 1)
-            self._add_buttons[kind] = button
+        assert sorted(kind for row in ADD_ROWS for kind in row) == sorted(ADDABLE)
+        for row_index, row in enumerate(ADD_ROWS):
+            span = ADD_GRID_COLUMNS // len(row)
+            for position, kind in enumerate(row):
+                button = Gtk.Button(label=ADD_LABELS[kind])
+                button.connect("clicked", self._on_add, kind)
+                buttons.attach(button, position * span, row_index, span, 1)
+                self._add_buttons[kind] = button
         column.pack_start(buttons, False, False, 0)
         self._add_hint = _caption("")
         column.pack_start(self._add_hint, False, False, 0)
@@ -557,11 +591,34 @@ class SettingsWindow(Gtk.ApplicationWindow):
         column.pack_start(Gtk.Box(), True, True, 0)  # pushes the rest down
         self._free = _caption("")
         column.pack_start(self._free, False, False, 0)
-        reset = Gtk.Button(label="Reset layout", halign=Gtk.Align.START)
+        # Arrows, not words: five worded buttons in this row would widen the window.
+        self._undo_button = Gtk.Button.new_from_icon_name("edit-undo-symbolic", Gtk.IconSize.BUTTON)
+        self._undo_button.set_tooltip_text("Undo: take back the last change (Ctrl+Z)")
+        self._undo_button.connect("clicked", lambda _button: self._undo_last())
+        self._redo_button = Gtk.Button.new_from_icon_name("edit-redo-symbolic", Gtk.IconSize.BUTTON)
+        self._redo_button.set_tooltip_text(
+            "Redo: do again what Undo took back (Ctrl+Shift+Z or Ctrl+Y)"
+        )
+        self._redo_button.connect("clicked", lambda _button: self._redo_last())
+        reset = Gtk.Button(label="Reset layout")
         reset.set_tooltip_text("Go back to the layout the dashboard starts with")
         reset.connect("clicked", self._on_reset)
+        self._cancel_button = Gtk.Button(label="Cancel")
+        self._cancel_button.set_tooltip_text("Drop the changes and go back to what was saved")
+        self._cancel_button.connect("clicked", lambda _button: self._cancel_changes())
+        self._save_button = Gtk.Button(label="Save")
+        self._save_button.set_tooltip_text(
+            "Keep the changes (Ctrl+S). Until then the panels only try them out."
+        )
+        self._save_button.connect("clicked", lambda _button: self._save_changes())
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        actions.pack_start(self._undo_button, False, False, 0)
+        actions.pack_start(self._redo_button, False, False, 0)
+        actions.pack_start(reset, False, False, 0)
+        actions.pack_end(self._save_button, False, False, 0)
+        actions.pack_end(self._cancel_button, False, False, 0)
+        column.pack_start(actions, False, False, 0)
         bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        bottom.pack_start(reset, False, False, 0)
         self._update_button = Gtk.Button()  # "Update to 1.8.0…" once that release is known
         self._update_button.set_tooltip_text(
             "Opens the update command on the project's GitHub page. Nothing is installed from here."
@@ -606,6 +663,11 @@ class SettingsWindow(Gtk.ApplicationWindow):
             if widget.source == "cpu":
                 rows.append(("Blink from", self._cpu_alert_row()))
             hints.append(TEMPERATURE_HINTS[widget.source])
+        elif widget.kind == "clock":
+            rows.append(("Format", self._combo(CLOCK_LABELS, widget.style, self._on_clock_style)))
+            rows.append(("A / P", self._meridiem_check(widget)))
+            rows.append(("Empty row", self._colon_space_row(widget)))
+            hints.append(CLOCK_HINT)
         elif widget.kind == "bars":
             for slot, (key, rule) in enumerate(zip(widget.bars, widget.blink, strict=True)):
                 combo = self._combo(
@@ -688,13 +750,44 @@ class SettingsWindow(Gtk.ApplicationWindow):
         spin = Gtk.SpinButton.new_with_range(CPU_ALERT_MIN_CELSIUS, CPU_ALERT_MAX_CELSIUS, 1)
         spin.set_numeric(True)
         spin.set_value(self._settings.cpu_alert_celsius)  # type: ignore[union-attr]
-        spin.connect(
-            "value-changed",
-            lambda spin: self._queue("cpu_alert_celsius", spin.get_value_as_int(), NUMBER_DELAY_MS),
-        )
+        spin.connect("value-changed", self._on_cpu_alert)
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         box.pack_start(spin, False, False, 0)
         box.pack_start(Gtk.Label(label="°C"), False, False, 0)
+        return box
+
+    def _meridiem_check(self, widget: Widget) -> Gtk.Widget:
+        """Whether a 12-hour clock says A or P; a 24-hour clock has nothing to say."""
+        check = Gtk.CheckButton(label="letter by the hours (AM / PM)")
+        check.set_active(widget.meridiem)
+        check.set_sensitive(widget.style == "12h")
+        check.set_tooltip_text(
+            "A for AM, before noon; P for PM, from noon on. At 10, 11 and 12 o'clock the 1 "
+            "becomes one column wide to make room for it."
+            if widget.style == "12h"
+            else "Only a 12-hour clock needs it."
+        )
+        check.connect(
+            "toggled",
+            lambda check: self._edit_selected(
+                lambda widget: replace(widget, meridiem=check.get_active())
+            ),
+        )
+        return check
+
+    def _colon_space_row(self, widget: Widget) -> Gtk.Widget:
+        """Whether the clock's colon has an empty row above it and below it."""
+        above, below = colon_rows(widget.colon_space)
+        checks = [Gtk.CheckButton(label="above the colon"), Gtk.CheckButton(label="below it")]
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        for check, active in zip(checks, (above, below), strict=True):
+            check.set_active(bool(active))
+            box.pack_start(check, False, False, 0)
+        for check in checks:
+            check.connect(
+                "toggled",
+                lambda _check: self._on_colon_space(checks[0].get_active(), checks[1].get_active()),
+            )
         return box
 
     def _widget_buttons(self) -> Gtk.Widget:
@@ -755,6 +848,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
             self._settings = None
             for button in self._add_buttons.values():
                 button.set_sensitive(False)
+            self._update_actions()
             return
         relayout = self._settings is None or settings.layout != self._layout or (
             settings.swap_panels != self._settings.swap_panels
@@ -789,6 +883,21 @@ class SettingsWindow(Gtk.ApplicationWindow):
             self._show_layout()
         else:
             self._update_add_buttons()
+        self._update_actions()
+
+    def _update_actions(self) -> None:
+        """Undo, Cancel and Save are there only while there is something for them to do."""
+        reachable = self._settings is not None
+        unsaved = self._client.unsaved or bool(PREVIEW_FIELDS & set(self._pending))
+        self._undo_button.set_sensitive(reachable and bool(self._undo))
+        self._redo_button.set_sensitive(reachable and bool(self._redo))
+        self._cancel_button.set_sensitive(reachable and unsaved)
+        self._save_button.set_sensitive(reachable and unsaved)
+        style = self._save_button.get_style_context()
+        if reachable and unsaved:
+            style.add_class("suggested-action")
+        else:
+            style.remove_class("suggested-action")
 
     def _show_layout(self) -> None:
         if self._layout is None:
@@ -824,11 +933,14 @@ class SettingsWindow(Gtk.ApplicationWindow):
             reason = can_add(self._layout, side, kind)
             button.set_sensitive(reason is None)
             button.set_tooltip_text(reason or f"Add to {self._module_name(self._physical(side))}")
-        where = "below the selected widget" if self._selected is not None else "at the bottom"
-        if len(self._sides) > 1:
-            self._add_hint.set_text(f"Adds to the {self._physical(side)} module, {where}.")
-        else:
-            self._add_hint.set_text(f"Adds {where}.")
+        self._add_hint.set_text(
+            add_hint(
+                self._layout,
+                side,
+                module=self._physical(side) if len(self._sides) > 1 else None,
+                below_selected=self._selected is not None,
+            )
+        )
         rows = {side: free_rows(self._layout.side(self._physical(side))) for side in self._sides}
         self._free.set_text(
             "Free rows: "
@@ -845,6 +957,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
     # edits ---------------------------------------------------------------------------------
 
     def _change_layout(self, layout: Layout, *, delay_ms: int = 0, rebuild: bool = True) -> None:
+        self._remember(continuous=delay_ms > 0)
         self._layout = layout
         self._queue("layout", layout, delay_ms)
         if rebuild:
@@ -948,6 +1061,27 @@ class SettingsWindow(Gtk.ApplicationWindow):
     def _on_temperature_source(self, source: str) -> None:
         self._edit_selected(lambda widget: replace(widget, source=source))
 
+    def _on_clock_style(self, style: str) -> None:
+        self._edit_selected(lambda widget: replace(widget, style=style))
+
+    def _on_colon_space(self, above: bool, below: bool) -> None:
+        widget = self._selected_widget()
+        if widget is None or widget.kind != "clock" or self._layout is None:
+            return
+        side, index = self._selected  # type: ignore[misc]
+        changed = clock(widget.style, COLON_SPACES[(int(above), int(below))], widget.meridiem)
+        try:
+            layout = replace_widget(self._layout, side, index, changed)
+        except ValueError as error:  # no free row for it
+            self._flash(str(error))
+            self._show_layout()  # puts the tick back
+            return
+        self._change_layout(layout)
+
+    def _on_cpu_alert(self, spin: Gtk.SpinButton) -> None:
+        self._remember(continuous=True)
+        self._queue("cpu_alert_celsius", spin.get_value_as_int(), NUMBER_DELAY_MS)
+
     def _on_bar_source(self, slot: int, key: str) -> None:
         """A new source also gets that source's blink rule (CPU and RAM ≥ 95 %, ...)."""
 
@@ -1005,6 +1139,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self._change_layout(layout, delay_ms=NUMBER_DELAY_MS, rebuild=False)
 
     def _on_sound_source(self, source: str) -> None:
+        self._remember()
         self._queue("audio_source", source, 0)
 
     def _on_add(self, _button: Gtk.Button, kind: str) -> None:
@@ -1097,6 +1232,125 @@ class SettingsWindow(Gtk.ApplicationWindow):
         except GLib.Error:
             self._flash(f"Could not open the browser. The update command is at {UPDATE_URL}")
 
+    # undo, save, cancel --------------------------------------------------------------------
+
+    def _remember(self, *, continuous: bool = False) -> None:
+        """Note what there is now, before a change, so that Undo can go back to it. The
+        steps of one drag, or of a run of clicks on a number, are remembered as one."""
+        if self._layout is None or self._settings is None:
+            return
+        self._redo.clear()  # a new change: what was undone is not coming back
+        now = GLib.get_monotonic_time() / 1_000_000
+        joins = continuous and now - self._undo_joined_at < UNDO_JOIN_SECONDS
+        self._undo_joined_at = now if continuous else -math.inf
+        if not joins:
+            self._undo.append(self._state())
+            del self._undo[:-UNDO_LIMIT]
+        self._update_actions()
+
+    def _state(self) -> UndoState:
+        """What Undo and Redo move between: the layout, the sound, the CPU alert and what is
+        selected, with changes that are still on their way to the dashboard counted in."""
+        return (
+            self._layout,
+            self._pending.get("audio_source", self._settings.audio_source),  # type: ignore[union-attr]
+            self._pending.get("cpu_alert_celsius", self._settings.cpu_alert_celsius),  # type: ignore[union-attr]
+            self._selected,
+        )  # type: ignore[return-value]
+
+    def _undo_last(self) -> None:
+        """Go back one change; Redo can take it forward again."""
+        self._step(self._undo, self._redo)
+
+    def _redo_last(self) -> None:
+        """Do again the change that Undo took back."""
+        self._step(self._redo, self._undo)
+
+    def _step(self, take_from: list[UndoState], put_on: list[UndoState]) -> None:
+        if not take_from or self._settings is None or self._layout is None:
+            return
+        put_on.append(self._state())
+        layout, audio_source, cpu_alert, selected = take_from.pop()
+        self._undo_joined_at = -math.inf
+        self._layout = layout
+        self._selected = selected
+        if self._selected_widget() is None:
+            self._selected = None
+        self._queue("audio_source", audio_source, 0)
+        self._queue("cpu_alert_celsius", cpu_alert, 0)
+        self._queue("layout", layout, 0)
+        self._show_layout()
+
+    def _flush(self) -> None:
+        """Send a change that is still waiting for its delay."""
+        if self._send_source is not None:
+            GLib.source_remove(self._send_source)
+            self._send()
+
+    def _save_changes(self) -> None:
+        self._flush()
+        try:
+            settings = self._client.save()
+        except ControlError as error:
+            self._flash(str(error))
+            return
+        self.show_settings(settings)
+
+    def _cancel_changes(self) -> None:
+        if self._send_source is not None:
+            GLib.source_remove(self._send_source)
+            self._send_source = None
+        direct = {name: value for name, value in self._pending.items() if name not in PREVIEW_FIELDS}
+        self._pending = direct
+        if direct:
+            self._send()  # a switch flipped just before: that one is kept
+        try:
+            settings = self._client.revert()
+        except ControlError as error:
+            self._flash(str(error))
+            return
+        self._undo.clear()
+        self._redo.clear()
+        self._selected = None
+        self._settings = None  # force a full redraw from what the dashboard has
+        self.show_settings(settings)
+
+    def _on_delete(self, _window: Gtk.Window, _event: Gdk.Event) -> bool:
+        """Closing with changes that are only tried out: keep them, drop them, or stay."""
+        self._flush()
+        if not self._client.unsaved:
+            return False
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE,
+            text="Save the changes?",
+        )
+        dialog.format_secondary_text(
+            "The panels show changes that are not saved. Without saving they go back to how "
+            "they were."
+        )
+        dialog.add_buttons(
+            "_Discard", Gtk.ResponseType.REJECT,
+            "_Cancel", Gtk.ResponseType.CANCEL,
+            "_Save", Gtk.ResponseType.ACCEPT,
+        )
+        dialog.set_default_response(Gtk.ResponseType.ACCEPT)
+        answer = dialog.run()
+        dialog.destroy()
+        if answer not in (Gtk.ResponseType.ACCEPT, Gtk.ResponseType.REJECT):
+            return True  # stay open
+        try:
+            if answer == Gtk.ResponseType.ACCEPT:
+                self._client.save()
+            else:
+                self._client.revert()
+        except ControlError as error:
+            self._flash(str(error))
+            return True
+        return False
+
     # quick controls ------------------------------------------------------------------------
 
     def _on_switch(self, switch: Gtk.Switch, _property: object, field: str) -> None:
@@ -1114,14 +1368,20 @@ class SettingsWindow(Gtk.ApplicationWindow):
         if self._send_source is not None:
             GLib.source_remove(self._send_source)
         self._send_source = GLib.timeout_add(delay_ms, self._send)
+        self._update_actions()
 
     def _send(self) -> bool:
         self._send_source = None
         changes, self._pending = self._pending, {}
         if not changes:
             return False
+        preview = {name: value for name, value in changes.items() if name in PREVIEW_FIELDS}
+        direct = {name: value for name, value in changes.items() if name not in PREVIEW_FIELDS}
         try:
-            settings = self._client.set(**changes)  # type: ignore[arg-type]
+            if direct:  # the switches and the brightness: kept at once
+                settings = self._client.set(**direct)  # type: ignore[arg-type]
+            if preview:  # the layout and what goes with it: tried out until Save
+                settings = self._client.set(**preview, preview=True)  # type: ignore[arg-type]
         except ControlError as error:
             try:
                 current = self._client.status()
@@ -1151,6 +1411,19 @@ class SettingsWindow(Gtk.ApplicationWindow):
         if event.keyval == Gdk.KEY_Escape:
             self.close()
             return True
+        if event.state & Gdk.ModifierType.CONTROL_MASK:
+            if _is_latin_key(event, Gdk.KEY_z, Gdk.KEY_Cyrillic_ya):
+                if event.state & Gdk.ModifierType.SHIFT_MASK:
+                    self._redo_last()
+                else:
+                    self._undo_last()
+                return True
+            if _is_latin_key(event, Gdk.KEY_y, Gdk.KEY_Cyrillic_en):
+                self._redo_last()
+                return True
+            if _is_latin_key(event, Gdk.KEY_s, Gdk.KEY_Cyrillic_yeru):
+                self._save_changes()
+                return True
         if event.keyval == Gdk.KEY_Delete and not isinstance(self.get_focus(), Gtk.Editable):
             self._remove_selected()
             return True
@@ -1165,6 +1438,18 @@ class SettingsWindow(Gtk.ApplicationWindow):
         if self._send_source is not None:
             GLib.source_remove(self._send_source)
             self._send()  # do not lose a change made just before closing
+
+
+def _is_latin_key(event: Gdk.EventKey, latin: int, *same_key_elsewhere: int) -> bool:
+    """Whether the key pressed is the one that types `latin` on a Latin layout, whichever
+    layout is active: Ctrl+Z is the same key with a Cyrillic layout on."""
+    keyval = Gdk.keyval_to_lower(event.keyval)
+    if keyval == latin or keyval in same_key_elsewhere:
+        return True
+    found, keys = Gdk.Keymap.get_for_display(Gdk.Display.get_default()).get_entries_for_keyval(
+        latin
+    )
+    return bool(found) and any(key.keycode == event.hardware_keycode for key in keys)
 
 
 def _caption(text: str) -> Gtk.Label:

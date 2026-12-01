@@ -37,10 +37,10 @@
         <h1>Your LED Matrix modules, as a system dashboard</h1>
         <p class="lead">
           A small daemon for the two 9×34 LED Matrix input modules: bars for battery, CPU and
-          RAM, the weather, the outside, GPU and CPU temperature, and an equalizer that follows
-          your microphone or what the laptop plays, in stereo. Arrange the widgets on both
-          modules in a light settings window; the tray keeps on/off, brightness and the swap.
-          One module works too.
+          RAM, the weather, the outside, GPU and CPU temperature, a clock, and an equalizer that
+          follows your microphone or what the laptop plays, in stereo. Arrange the widgets on
+          both modules in a light settings window; the tray keeps on/off, brightness and the
+          swap. One module works too.
         </p>
         <div class="actions">
           <a class="button primary" href="#install">Install</a>
@@ -99,23 +99,29 @@
         <ul class="points">
           <li><strong>Click a widget</strong> to change it: where a temperature comes from, what
             each bar shows and when it blinks, what the equalizer listens to, how tall it is.</li>
+          <li><strong>A clock</strong>, hours over minutes: 24-hour or 12-hour, with an A or a P
+            for AM and PM if you like, and a colon lying between them that comes and goes with
+            the seconds.</li>
           <li><strong>Drag it</strong> onto empty rows to put it exactly there, between other
             widgets to move it, or onto the other module.</li>
           <li><strong>Drag its top or bottom edge</strong> to resize bars, the equalizer or a
             space.</li>
-          <li><strong>Add</strong> a weather icon, a temperature, bars, an equalizer, a line or
-            space; <em>Delete</em> removes one, <em>Reset layout</em> starts over.</li>
+          <li><strong>Add</strong> a weather icon, a temperature, a clock, bars, an equalizer, a
+            line or space; <em>Delete</em> removes one, <em>Reset layout</em> starts over.</li>
           <li><strong>Switch one module off</strong> with the switch under it: the other one
             keeps running, and its widgets stay where you put them.</li>
+          <li><strong>Try before you keep:</strong> every change shows on the modules at once,
+            <em>Save</em> keeps it and <em>Cancel</em> goes back; <em>Undo</em> (Ctrl+Z) and
+            <em>Redo</em> move one step at a time.</li>
         </ul>
         <p class="muted">
-          Every change shows on the modules at once and is kept. The window is a process of its
-          own that exits when you close it, so it takes no memory the rest of the time; the tray
-          icon keeps on/off, brightness and the panel swap at hand.
+          The window is a process of its own that exits when you close it, so it takes no memory
+          the rest of the time; the tray icon keeps on/off, brightness and the panel swap at
+          hand.
         </p>
       </div>
       <figure class="settings-shot">
-        <img src="settings-window.png" width="758" height="840" loading="lazy"
+        <img src="settings-window.png" width="758" height="907" loading="lazy"
           alt="The settings window: both LED Matrix modules drawn LED for LED with outlines around their widgets and an on/off switch under each, the bars selected, and on the right the source and blink rule of each bar and its height">
       </figure>
     </section>

@@ -15,13 +15,16 @@ from framework_led_dashboard.layout import (
 )
 from framework_led_dashboard.layout_edit import (
     ADDABLE,
+    add_hint,
     can_add,
     drop_index,
     free_at,
     free_rows,
     height_limit,
     insert_widget,
+    minimum_height,
     move_widget,
+    new_widget,
     place_widget,
     remove_widget,
     resize_from_top,
@@ -246,3 +249,66 @@ def test_shrinking_from_the_top_gives_rows_above_or_leaves_a_space() -> None:
 def test_only_a_separator_changes_style() -> None:
     with pytest.raises(ValueError, match="not a separator"):
         set_separator_style(Layout(left=(weather(),), right=()), "left", 0, "line")
+
+
+def test_add_hint_says_where_a_new_widget_goes() -> None:
+    layout = Layout(left=(bars(height=10),), right=())
+
+    assert add_hint(layout, "left", module="left", below_selected=False) == (
+        "Adds to the left module, at the bottom."
+    )
+    assert add_hint(layout, "left", module="right", below_selected=True) == (
+        "Adds to the right module, below the selected widget."
+    )
+    assert add_hint(layout, "left", module=None, below_selected=False) == "Adds at the bottom."
+
+
+def test_add_hint_says_why_nothing_can_be_added_to_a_full_module() -> None:
+    full = Layout(left=(bars(height=23), equalizer(11)), right=())
+
+    assert add_hint(full, "left", module="left", below_selected=True) == (
+        "The left module is full. To add a widget, remove one or make bars, the equalizer or a "
+        "space smaller."
+    )
+    assert add_hint(full, "left", module=None, below_selected=False).startswith(
+        "The module is full."
+    )
+    assert add_hint(full, "right", module="right", below_selected=False) == (
+        "Adds to the right module, at the bottom."
+    )
+
+
+def test_add_hint_explains_the_buttons_that_need_more_rows() -> None:
+    six_free = Layout(left=(bars(height=28),), right=())  # no room for a clock or the weather
+    one_free = Layout(left=(bars(height=33),), right=())
+
+    assert add_hint(six_free, "left", module="left", below_selected=False) == (
+        "Adds to the left module, at the bottom. The greyed-out ones need more than the 6 free "
+        "rows it has."
+    )
+    assert add_hint(one_free, "left", module=None, below_selected=False) == (
+        "Adds at the bottom. The greyed-out ones need more than the 1 free row it has."
+    )
+
+
+def test_add_hint_does_not_blame_the_rows_for_a_second_equalizer() -> None:
+    # Everything fits here; the equalizer button is grey only because there is one already.
+    layout = Layout(left=(equalizer(3),), right=())
+
+    assert add_hint(layout, "left", module="left", below_selected=False) == (
+        "Adds to the left module, at the bottom."
+    )
+
+
+def test_a_new_clock_drops_the_rows_next_to_its_colon_when_they_do_not_fit() -> None:
+    assert new_widget("clock", 34).height == 13
+    assert new_widget("clock", 13).colon_space == "both"
+    assert new_widget("clock", 12).colon_space == "none"
+    assert minimum_height("clock") == 11
+    eleven_free = Layout(left=(bars(height=23),), right=())
+
+    assert can_add(eleven_free, "left", "clock") is None
+    layout, index = insert_widget(eleven_free, "left", 1, "clock")
+    assert layout.left[index].height == 11
+    too_full = Layout(left=(bars(height=24),), right=())
+    assert "Needs 11 free rows" in (can_add(too_full, "left", "clock") or "")

@@ -315,7 +315,7 @@ def test_settings_store_keeps_old_value_after_invalid_update(tmp_path: Path) -> 
         "[]",
         '{"brightness_percent": 300, "enabled": true}',
         '{"enabled": true}',
-        '{"brightness_percent": 40, "enabled": true, "layout": {"left": [{"kind": "clock"}], "right": []}}',
+        '{"brightness_percent": 40, "enabled": true, "layout": {"left": [{"kind": "calendar"}], "right": []}}',
     ],
 )
 def test_settings_store_ignores_a_corrupt_file(
@@ -347,6 +347,7 @@ def test_handle_request_reports_and_changes_settings() -> None:
         "left_enabled": True,
         "right_enabled": True,
         "panels": ["left", "right"],
+        "unsaved": False,
     }
     assert (
         handle_request(store, {"command": "set", "brightness_percent": 65})["brightness_percent"]
@@ -374,6 +375,85 @@ def test_frames_are_sent_as_hex_and_come_back_unchanged() -> None:
     assert response["ok"] is True
     assert {side: decode_frame(response[side]) for side in ("left", "right")} == FRAMES
     assert len(encode_frame(FRAMES["left"])) == 2 * FRAME_WIDTH * FRAME_HEIGHT
+
+
+def test_a_preview_is_shown_but_not_kept_until_it_is_saved(tmp_path: Path) -> None:
+    path = tmp_path / "display.json"
+    store = SettingsStore.load(path, default_brightness_percent=40)
+
+    shown = store.update(preview=True, layout=SMALL_LAYOUT)
+
+    assert shown.layout == SMALL_LAYOUT and store.current().layout == SMALL_LAYOUT
+    assert store.unsaved() is True
+    assert not path.exists()  # nothing was written
+    # A restart of the dashboard comes back without the preview.
+    assert SettingsStore.load(path, default_brightness_percent=40).current().layout == (
+        DEFAULT_LAYOUT
+    )
+
+    assert store.save().layout == SMALL_LAYOUT
+    assert store.unsaved() is False
+    assert SettingsStore.load(path, default_brightness_percent=40).current().layout == (
+        SMALL_LAYOUT
+    )
+
+
+def test_revert_drops_a_preview_and_shows_what_was_kept() -> None:
+    store = SettingsStore(DisplaySettings(40))
+    store.update(audio_source="system")  # kept
+    store.update(preview=True, layout=SMALL_LAYOUT, cpu_alert_celsius=90)
+
+    reverted = store.revert()
+
+    assert reverted == DisplaySettings(40, audio_source="system")
+    assert store.current() == reverted and store.unsaved() is False
+    assert store.revert() == reverted  # nothing to drop: no harm
+
+
+def test_a_switch_from_the_tray_is_kept_without_keeping_a_waiting_preview(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "display.json"
+    store = SettingsStore.load(path, default_brightness_percent=40)
+    store.update(preview=True, layout=SMALL_LAYOUT)
+
+    store.update(brightness_percent=70, enabled=False)  # the tray: kept at once
+
+    assert store.current() == DisplaySettings(70, enabled=False, layout=SMALL_LAYOUT)
+    assert store.unsaved() is True
+    kept = SettingsStore.load(path, default_brightness_percent=40).current()
+    assert kept == DisplaySettings(70, enabled=False)  # the brightness, not the preview
+    assert store.revert() == DisplaySettings(70, enabled=False)
+
+
+def test_a_preview_equal_to_what_is_kept_is_not_unsaved() -> None:
+    store = SettingsStore(DisplaySettings(40))
+    store.update(preview=True, layout=SMALL_LAYOUT)
+
+    store.update(preview=True, layout=DEFAULT_LAYOUT)  # undone by hand
+
+    assert store.unsaved() is False
+
+
+def test_requests_preview_save_and_revert() -> None:
+    store = SettingsStore(DisplaySettings(40))
+
+    previewed = handle_request(
+        store, {"command": "set", "preview": True, "layout": SMALL_LAYOUT.to_json()}
+    )
+    assert previewed["unsaved"] is True and previewed["layout"] == SMALL_LAYOUT.to_json()
+    assert handle_request(store, {"command": "status"})["unsaved"] is True
+    reverted = handle_request(store, {"command": "revert"})
+    assert reverted["unsaved"] is False and reverted["layout"] == DEFAULT_LAYOUT.to_json()
+
+    handle_request(store, {"command": "set", "preview": True, "audio_source": "system"})
+    saved = handle_request(store, {"command": "save"})
+    assert saved["unsaved"] is False and saved["audio_source"] == "system"
+    assert handle_request(store, {"command": "set", "preview": "yes", "enabled": False}) == {
+        "ok": False,
+        "error": "preview must be true or false",
+    }
+    assert store.current().enabled is True
 
 
 def test_a_dashboard_with_one_module_names_it_and_sends_only_its_frame() -> None:
@@ -441,7 +521,7 @@ def test_decode_frame_rejects_what_is_not_a_frame(text: str) -> None:
         ({"command": "set", "bars": ["cpu", "ram", "gpu"]}, "unknown fields: bars"),
         ({"command": "set", "layout": "default"}, "layout"),
         ({"command": "set", "layout": {"left": [], "right": [], "top": []}}, "unknown fields: top"),
-        ({"command": "set", "layout": {"left": [{"kind": "clock"}], "right": []}}, "clock"),
+        ({"command": "set", "layout": {"left": [{"kind": "calendar"}], "right": []}}, "calendar"),
         (
             {"command": "set", "layout": {"left": [{"kind": "equalizer", "height": 30}] * 2, "right": []}},
             "rows",
@@ -490,6 +570,14 @@ def test_client_and_server_round_trip(
     )
     assert client.frames() == FRAMES
     assert client.panels == ("left", "right")
+    assert client.unsaved is False
+
+    previewed = client.set(layout=DEFAULT_LAYOUT, preview=True)
+    assert previewed.layout == DEFAULT_LAYOUT and client.unsaved is True
+    assert client.revert().layout == SMALL_LAYOUT and client.unsaved is False
+    client.set(cpu_alert_celsius=77, preview=True)
+    assert client.save().cpu_alert_celsius == 77 and client.unsaved is False
+    assert store.current().cpu_alert_celsius == 77 and store.unsaved() is False
 
 
 def test_client_surfaces_rejected_request(

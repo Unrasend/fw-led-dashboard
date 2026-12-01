@@ -21,6 +21,9 @@ wget -qO- https://github.com/Unrasend/fw-led-dashboard/releases/latest/download/
   - **weather icon** for your location (Open-Meteo, no API key), animated;
   - **temperature** of the CPU, the GPU (the graphics module if it is in, else the built-in
     one) or outside;
+  - **clock**: hours over minutes, 24-hour or 12-hour (with an A or a P for AM and PM, if
+    you like), and a colon lying between them that comes and goes with the seconds — 13 rows,
+    or 11 without the empty rows next to the colon;
   - **three bars**, each showing battery, CPU, RAM, GPU, swap or disk `/`, as tall as you
     like;
   - **equalizer** of your microphone or of what the laptop plays — in stereo across both
@@ -29,7 +32,8 @@ wget -qO- https://github.com/Unrasend/fw-led-dashboard/releases/latest/download/
 - **Default layout:** the outside temperature over battery, CPU and RAM bars on the left;
   weather, GPU and CPU temperature on the right; the equalizer along the bottom of both,
   mirrored so the bass meets in the middle.
-- **Alerts:** only the critical value blinks, at 1 Hz. Each bar has its own rule — at or
+- **Alerts:** only the critical value blinks, at 1 Hz (the clock's colon is the one other
+  thing that comes and goes, half as fast). Each bar has its own rule — at or
   above, or at or below a percentage, or never; by default CPU and RAM at 95 % and more,
   battery at 10 % and less. The CPU temperature blinks from 120 °C (set your own); an
   outside-temperature range is optional.
@@ -179,8 +183,9 @@ exact `docker run` command.
 
 Differences: the container cannot see a VPN, so it never looks your location up by IP — it
 uses `latitude`/`longitude` from the config, the last cached location, or your time zone's city.
-The *Disk* bar shows the file system Docker keeps its containers on. PipeWire is required (it
-is on every current desktop distribution).
+The *Disk* bar shows the file system Docker keeps its containers on. The clock shows the time
+zone the desktop had when the container started: after changing it, restart the service.
+PipeWire is required (it is on every current desktop distribution).
 
 ## Using it
 
@@ -193,9 +198,9 @@ tray. On top: on/off, a brightness slider and *Swap panels*. Below, both modules
 right now, with an outline around each widget:
 
 - click a widget to select it; its settings appear on the right — the source of a
-  temperature (and, for the CPU, the temperature it blinks from, 40–150 °C), the source of
-  each bar and when it blinks, the sound of the equalizer, the style of a separator, the
-  height;
+  temperature (and, for the CPU, the temperature it blinks from, 40–150 °C), the format of
+  the clock and the empty rows next to its colon, the source of each bar and when it blinks, the sound of the equalizer, the style
+  of a separator, the height;
 - drag it onto empty rows (spaces or the free rows at the bottom) to put it exactly there —
   nothing else moves; drag it onto other widgets, or onto the other module, to slot it in
   between them;
@@ -210,7 +215,13 @@ right now, with an outline around each widget:
   panels* does not move it. With a single module there is only the main switch;
 - *Reset layout* goes back to the default.
 
-Every change applies at once. The window is a process of its own that exits when you close
+Every change to the widgets shows on the modules at once, but only as a try-out: **Save**
+(Ctrl+S) keeps it, **Cancel** goes back to what was saved, and **Undo** (Ctrl+Z) takes back one
+change at a time, which **Redo** (Ctrl+Shift+Z or Ctrl+Y) does again. Closing the window with changes that are not saved asks what to do with
+them; a change that was never saved is also gone when the dashboard restarts. On/off, the
+brightness, *Swap panels* and the modules' own switches are kept at once, as in the tray.
+
+The window is a process of its own that exits when you close
 it, so it takes no memory the rest of the time.
 
 **Equalizer sound** — *Microphone*, or *System sound*: what the laptop plays (the default

@@ -9,8 +9,10 @@ LABEL org.opencontainers.image.title="Framework LED Matrix dashboard" \
       org.opencontainers.image.version="$VERSION" \
       org.opencontainers.image.licenses="MIT"
 
-# Python runs the daemon (standard library only); PipeWire's pw-record captures the sound.
-RUN apk add --no-cache python3 pipewire-tools
+# Python runs the daemon (standard library only); PipeWire's pw-record captures the sound;
+# tzdata makes the TZ the wrapper passes mean something, so the clock widget shows the
+# desktop's time and not UTC.
+RUN apk add --no-cache python3 pipewire-tools tzdata
 
 COPY src/framework_led_dashboard /opt/framework-led-dashboard/framework_led_dashboard
 # Readable by whoever runs it, and compiled now: the root file system is read-only later.

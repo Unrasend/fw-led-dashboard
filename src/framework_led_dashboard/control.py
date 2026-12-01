@@ -3,7 +3,14 @@
 Protocol: one JSON object per line, one request per connection.
   {"command": "status"}
   {"command": "set", "brightness_percent": 60, "enabled": false}   (every field optional)
+  {"command": "set", "layout": {...}, "preview": true}   shown at once, kept only by "save"
+  {"command": "save"}     keep what a preview changed
+  {"command": "revert"}   go back to what was last kept
   {"command": "frames"}
+A preview is how the settings window tries a change: the panels show it, but it is not written
+to display.json, so "revert" or a restart of the dashboard undoes it. A "set" without "preview"
+is kept at once, as the tray's switches are. "unsaved" in every answer says whether a preview
+is waiting to be saved.
 Settable fields: brightness_percent, enabled, left_enabled, right_enabled (one module off
 while the other stays on), swap_panels, cpu_alert_celsius, layout (see layout.py), audio_source
 ("microphone" or "system").
@@ -159,7 +166,10 @@ def default_settings_path() -> Path:
 
 
 class SettingsStore:
-    """Thread-safe display settings, persisted so a restart keeps the tray's choice."""
+    """Thread-safe display settings, persisted so a restart keeps the tray's choice.
+
+    Two copies: what the panels show now, and what was last kept (and is in the file). They
+    differ only while a preview from the settings window waits to be saved or reverted."""
 
     def __init__(
         self,
@@ -170,6 +180,7 @@ class SettingsStore:
     ) -> None:
         self._lock = threading.Lock()
         self._settings = initial
+        self._saved = initial
         self._path = path
         self._logger = logger
 
@@ -210,9 +221,35 @@ class SettingsStore:
         with self._lock:
             return self._settings
 
+    def unsaved(self) -> bool:
+        """Whether the panels show a preview that is not kept yet."""
+        with self._lock:
+            return self._settings != self._saved
+
+    def save(self) -> DisplaySettings:
+        """Keep what the panels show now."""
+        with self._lock:
+            settings = self._settings
+            if settings == self._saved:
+                return settings
+            self._saved = settings
+            self._save(settings)
+        self._logger.info("changes saved")
+        return settings
+
+    def revert(self) -> DisplaySettings:
+        """Drop a preview: show what was last kept again."""
+        with self._lock:
+            previous, settings = self._settings, self._saved
+            self._settings = settings
+        if settings != previous:
+            self._logger.info("changes dropped; layout: %s", describe_layout(settings.layout))
+        return settings
+
     def update(
         self,
         *,
+        preview: bool = False,
         brightness_percent: int | None = None,
         enabled: bool | None = None,
         swap_panels: bool | None = None,
@@ -236,10 +273,15 @@ class SettingsStore:
         with self._lock:
             previous = self._settings
             updated = replace(previous, **changes)
+            if not preview:
+                # Only these fields are kept: a preview waiting beside them stays a preview.
+                saved = replace(self._saved, **changes)
+                if saved != self._saved:
+                    self._saved = saved
+                    self._save(saved)
             if updated == previous:
                 return updated
             self._settings = updated
-            self._save(updated)
         if updated.enabled != previous.enabled:
             self._logger.info("display turned %s", "on" if updated.enabled else "off")
         for side in SIDES:
@@ -294,12 +336,20 @@ def handle_request(
     try:
         if command == "status":
             settings = store.current()
+        elif command == "save":
+            settings = store.save()
+        elif command == "revert":
+            settings = store.revert()
         elif command == "set":
-            unknown = set(request) - {"command", *SETTABLE_FIELDS}
+            unknown = set(request) - {"command", "preview", *SETTABLE_FIELDS}
             if unknown:
                 return _error(f"unknown fields: {', '.join(sorted(unknown))}")
+            preview = request.get("preview", False)
+            if not isinstance(preview, bool):
+                return _error("preview must be true or false")
             layout = request.get("layout")
             settings = store.update(
+                preview=preview,
                 brightness_percent=request.get("brightness_percent"),
                 enabled=request.get("enabled"),
                 swap_panels=request.get("swap_panels"),
@@ -313,10 +363,15 @@ def handle_request(
             shown = frames()
             return {"ok": True, **{side: encode_frame(shown[side]) for side in panels}}
         else:
-            return _error("command must be 'status', 'set' or 'frames'")
+            return _error("command must be 'status', 'set', 'save', 'revert' or 'frames'")
     except (TypeError, ValueError) as error:
         return _error(str(error))
-    return {"ok": True, **settings.to_json(), "panels": list(panels)}
+    return {
+        "ok": True,
+        **settings.to_json(),
+        "panels": list(panels),
+        "unsaved": store.unsaved(),
+    }
 
 
 def encode_frame(frame: FramePixels) -> str:
@@ -416,9 +471,19 @@ class ControlClient:
         self._timeout = timeout_seconds
         # The modules the dashboard drives, as its last answer to status() or set() named them.
         self.panels: tuple[str, ...] = SIDES
+        # Whether, by that answer, a preview waits to be saved or reverted.
+        self.unsaved = False
 
     def status(self) -> DisplaySettings:
         return self._settings(self._request({"command": "status"}))
+
+    def save(self) -> DisplaySettings:
+        """Keep what a preview changed."""
+        return self._settings(self._request({"command": "save"}))
+
+    def revert(self) -> DisplaySettings:
+        """Drop a preview: the panels show what was last kept again."""
+        return self._settings(self._request({"command": "revert"}))
 
     def set(
         self,
@@ -431,8 +496,13 @@ class ControlClient:
         audio_source: str | None = None,
         left_enabled: bool | None = None,
         right_enabled: bool | None = None,
+        preview: bool = False,
     ) -> DisplaySettings:
+        """Change settings. With `preview` the panels show the change but it is kept only by
+        save(); without it the change is kept at once."""
         request: dict[str, object] = {"command": "set"}
+        if preview:
+            request["preview"] = True
         if brightness_percent is not None:
             request["brightness_percent"] = brightness_percent
         if enabled is not None:
@@ -484,6 +554,7 @@ class ControlClient:
         try:
             settings = settings_from_json(response, DisplaySettings(0))
             self.panels = _panels(response.get("panels", list(SIDES)))  # 1.6 and older: no "panels"
+            self.unsaved = response.get("unsaved") is True
         except (KeyError, TypeError, ValueError) as error:
             raise ControlError(f"invalid answer from dashboard: {error}") from error
         return settings

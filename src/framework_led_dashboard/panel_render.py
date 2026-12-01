@@ -10,7 +10,7 @@ from .alerts import AlertState
 from .bar_sources import BAR_SOURCES
 from .equalizer import draw_equalizer
 from .frame import FRAME_WIDTH, Frame
-from .layout import BlinkRule, Widget, placed
+from .layout import BlinkRule, Widget, colon_rows, placed
 from .pixel_font import GLYPH_HEIGHT, draw_text, text_width
 from .system_metrics import SystemMetrics
 from .weather import WeatherReading
@@ -19,6 +19,12 @@ from .weather_icons import draw_weather_icon
 VALUE_INTENSITY = 220
 UNKNOWN_INTENSITY = 24
 BAR_COLUMNS = ((0, 1), (3, 4, 5), (7, 8))
+COLON_COLUMNS = (3, 5)  # the clock's colon, turned on its side: two dots around the middle
+# Every line of the clock is centred. Two digits, or a letter and a digit, take the middle
+# seven columns; a lone digit the middle three. Only 10, 11 and 12 o'clock with an A or a P
+# need all nine: the letter, a 1 of a single column, and the other digit.
+CLOCK_12H_NARROW_ONE_X = 4
+CLOCK_12H_ONES_X = 6
 UNKNOWN_METRICS = SystemMetrics(battery_percent=None, cpu_percent=None, ram_used_percent=None)
 NO_ALERTS = AlertState()
 
@@ -33,6 +39,7 @@ class PanelData:
     weather: WeatherReading | None = None
     alerts: AlertState = NO_ALERTS
     blinking_bars: frozenset[tuple[str, BlinkRule]] = frozenset()  # (source, rule) that hold
+    time_of_day: tuple[int, int, int] | None = None  # local (hour 0-23, minute, second)
 
 
 def render_panel(
@@ -59,6 +66,8 @@ def render_panel(
                 )
         elif widget.kind == "temperature":
             _draw_temperature(frame, widget.source, top, data, blink_on=blink_on)
+        elif widget.kind == "clock":
+            _draw_clock(frame, widget, top, data.time_of_day)
         elif widget.kind == "bars":
             _draw_bars(frame, widget, top, data, blink_on=blink_on)
         elif widget.kind == "equalizer":
@@ -95,6 +104,58 @@ def _draw_temperature(
     text = format_temperature(value)
     intensity = UNKNOWN_INTENSITY if text == "--" else VALUE_INTENSITY
     _draw_centered(frame, text, y=top, intensity=intensity)
+
+
+def format_clock(hour: int, minute: int, style: str) -> tuple[str, str]:
+    """(hours, minutes) as the clock shows them: "09" and "05" on a 24-hour clock; "9" and
+    "05" on a 12-hour one, which has no leading zero and shows midnight and noon as 12 (and
+    says which with an A or a P, see meridiem)."""
+    if style == "12h":
+        return str(hour % 12 or 12), f"{minute:02d}"
+    return f"{hour:02d}", f"{minute:02d}"
+
+
+def meridiem(hour: int) -> str:
+    """"A" before noon, "P" from noon on."""
+    return "P" if hour >= 12 else "A"
+
+
+def colon_on(second: int) -> bool:
+    """The clock's colon is lit for a second and dark for a second: half as fast as the 1 Hz
+    blink of a critical value, so the two are not taken for each other."""
+    return second % 2 == 0
+
+
+def _draw_clock(
+    frame: Frame, widget: Widget, top: int, time_of_day: tuple[int, int, int] | None
+) -> None:
+    """Hours over minutes, two digits each, and between them a colon turned on its side that
+    comes and goes with the seconds. The widget says whether the colon has an empty row above
+    and below it, and whether a 12-hour clock has an A or a P left of the hours."""
+    above, below = colon_rows(widget.colon_space)
+    colon_y = top + GLYPH_HEIGHT + above
+    minutes_top = colon_y + 1 + below
+    if time_of_day is None:
+        _draw_centered(frame, "--", y=top, intensity=UNKNOWN_INTENSITY)
+        _draw_centered(frame, "--", y=minutes_top, intensity=UNKNOWN_INTENSITY)
+        return
+    hour, minute, second = time_of_day
+    hours, minutes = format_clock(hour, minute, widget.style)
+    if colon_on(second):
+        # Columns that are dark in the 12-hour clock's hours: the colon never grows its 1.
+        for column in COLON_COLUMNS:
+            frame.set_pixel(column, colon_y, VALUE_INTENSITY)
+    _draw_centered(frame, minutes, y=minutes_top, intensity=VALUE_INTENSITY)
+    if widget.style == "12h" and widget.meridiem and len(hours) == 2:
+        draw_text(frame, meridiem(hour), x=0, y=top, intensity=VALUE_INTENSITY)
+        frame.fill_rect(
+            x=CLOCK_12H_NARROW_ONE_X, y=top, width=1, height=GLYPH_HEIGHT, value=VALUE_INTENSITY
+        )
+        draw_text(frame, hours[-1], x=CLOCK_12H_ONES_X, y=top, intensity=VALUE_INTENSITY)
+        return
+    if widget.style == "12h" and widget.meridiem:
+        hours = meridiem(hour) + hours
+    _draw_centered(frame, hours, y=top, intensity=VALUE_INTENSITY)
 
 
 def _draw_outside_temperature(frame: Frame, temperature_c: float, top: int) -> None:
