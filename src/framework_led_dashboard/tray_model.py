@@ -42,8 +42,11 @@ def tray_summary(settings: DisplaySettings | None) -> tuple[str, str, str]:
     state = "on" if settings.enabled else "off"
     sound = "microphone" if settings.audio_source == "microphone" else "system sound"
     swapped = ", panels swapped" if settings.swap_panels else ""
+    modules_off = "".join(
+        f", {side} module off" for side in ("left", "right") if not settings.module_enabled(side)
+    )
     return (
         state,
         f"LED Matrix: {state}, brightness {settings.brightness_percent} %",
-        f"Equalizer: {sound}{swapped}",
+        f"Equalizer: {sound}{swapped}{modules_off}",
     )

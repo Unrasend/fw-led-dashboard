@@ -134,11 +134,14 @@ def panel_targets(config: DashboardConfig) -> dict[str, str]:
 
 
 def shown_layout(settings: DisplaySettings, panels: Sequence[str] = SIDES) -> Layout:
-    """The layout without the widgets that no module in `panels` shows. With both modules
-    that is all of it; with one, only the side that module shows (the other one's when
-    swapped), so an equalizer or a bar nobody sees is neither captured nor watched."""
+    """The layout without the widgets that no module in `panels` shows. With both modules on
+    that is all of it; with one module, or one of two switched off, only the side that the
+    other one shows (the other side's when swapped), so an equalizer or a bar nobody sees is
+    neither captured nor watched."""
     shown: dict[str, tuple] = {side: () for side in SIDES}
     for panel in panels:
+        if not settings.module_enabled(panel):
+            continue
         side = panel
         if settings.swap_panels:
             side = "right" if panel == "left" else "left"
@@ -332,7 +335,8 @@ class WeatherUpdater:
 
 class PanelWorker:
     """Drive one panel: frames as fast as it accepts them (capped at `max_fps`) while on,
-    firmware sleep while off, brightness changes as soon as the settings change.
+    firmware sleep while off, brightness changes as soon as the settings change. `name` is its
+    side, "left" or "right": it is on while the LED Matrix is on and that module's own switch is.
 
     A frame identical to the one on the panel is not sent again (each costs 10 USB writes),
     except every FRAME_RESEND_SECONDS: that restores a panel that lost its picture on its own
@@ -365,7 +369,7 @@ class PanelWorker:
     def step(self) -> float:
         settings = self._settings()
         try:
-            if settings.enabled:
+            if settings.panel_on(self._name):
                 delay = self._show_frame(settings.brightness_percent)
             else:
                 delay = self._keep_asleep()
@@ -389,7 +393,7 @@ class PanelWorker:
 
     def shutdown(self) -> None:
         """Blank a lit panel and close the port; a panel that is off stays asleep."""
-        if self._settings().enabled:
+        if self._settings().panel_on(self._name):
             try:
                 self._transport.write_frame(BLANK_FRAME)
             except (TransportError, ReconnectPending):
@@ -657,9 +661,12 @@ def build_dashboard(config: DashboardConfig) -> Dashboard:
     if len(targets) == 1:
         LOGGER.info("one LED Matrix module, as the %s panel", next(iter(targets)))
     LOGGER.info(
-        "display: brightness %d%%, %s%s; layout: %s; equalizer source: %s",
+        "display: brightness %d%%, %s%s%s; layout: %s; equalizer source: %s",
         settings.brightness_percent,
         "on" if settings.enabled else "off",
+        "".join(
+            f", {side} module off" for side in targets if not settings.module_enabled(side)
+        ),
         ", panels swapped" if settings.swap_panels else "",
         describe_layout(settings.layout),
         settings.audio_source,

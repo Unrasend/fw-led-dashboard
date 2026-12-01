@@ -34,8 +34,8 @@ wget -qO- https://github.com/Unrasend/fw-led-dashboard/releases/latest/download/
   battery at 10 % and less. The CPU temperature blinks from 120 °C (set your own); an
   outside-temperature range is optional.
 - **Settings window (GTK 3):** both modules drawn LED for LED with what they show right now;
-  click a widget to change it, drag it to move it, drag its top or bottom edge to resize it.
-  It runs only while it is open — [see it below](#using-it).
+  click a widget to change it, drag it to move it, drag its top or bottom edge to resize it;
+  a switch under each module turns just that one off. It runs only while it is open — [see it below](#using-it).
 - **Tray icon:** on/off, brightness and *Swap panels*. It works in KDE Plasma (X11 and
   Wayland), GNOME (with the AppIndicator extension, which Ubuntu ships and the installer can
   add), XFCE, Cinnamon, MATE and others; the *LED Matrix Dashboard* window from the
@@ -204,6 +204,10 @@ right now, with an outline around each widget:
   takes the rows); *Delete* removes it;
 - *Add widget* puts a new one below the selected widget. A module has 34 rows, so make room
   first: remove a widget or make bars, the equalizer or a space smaller;
+- the switch under a module turns only that module off, while the other one stays on. Its
+  widgets are kept and drawn dimmed, so you can still arrange them; nothing is captured for an
+  equalizer that only it shows. The switch belongs to the module, not to its widgets: *Swap
+  panels* does not move it. With a single module there is only the main switch;
 - *Reset layout* goes back to the default.
 
 Every change applies at once. The window is a process of its own that exits when you close
@@ -226,8 +230,8 @@ different per desktop:
 - *GNOME without the AppIndicator extension* has no tray at all: use the menu entry.
   `LED_DASHBOARD_TRAY=sni|xembed|none` overrides the guess.
 
-Quitting the tray never touches the panels. Brightness, on/off, the swap, the layout, the
-equalizer's sound and the CPU alert are stored in
+Quitting the tray never touches the panels. Brightness, on/off (also of each module), the
+swap, the layout, the equalizer's sound and the CPU alert are stored in
 `~/.local/state/framework-led-dashboard/display.json`; settings saved by 1.3 or older move into
 the default layout with their bar sources.
 

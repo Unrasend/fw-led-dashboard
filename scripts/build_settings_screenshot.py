@@ -82,6 +82,7 @@ def main() -> None:
         window = SettingsWindow(app, ControlClient(socket_path))
         window.present()
         window._canvas_selected("left", 2)  # the bars: sources, blink rules and height
+        window._version.hide()  # or the picture would go stale with every release
         GLib.timeout_add(1500, capture, window)
 
     app.connect("activate", activate)

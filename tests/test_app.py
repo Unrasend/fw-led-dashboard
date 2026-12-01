@@ -586,6 +586,49 @@ def test_panel_worker_sleeps_the_panel_while_off_and_resumes_frames_when_on() ->
     assert transport.commands == [sleep_command(True)] * 2 + [brightness_command(40)]
 
 
+def test_panel_worker_sleeps_only_the_module_that_is_switched_off() -> None:
+    right_off = DisplaySettings(40, right_enabled=False)
+    left_transport, right_transport = FakeTransport(), FakeTransport()
+    left = PanelWorker(
+        "left", left_transport, lambda _now: "frame", settings=always(right_off), max_fps=10
+    )
+    right = PanelWorker(
+        "right", right_transport, lambda _now: "frame", settings=always(right_off), max_fps=10
+    )
+
+    left.step()
+    assert right.step() == DISABLED_POLL_SECONDS
+
+    assert left_transport.frames == ["frame"]
+    assert right_transport.frames == []
+    assert right_transport.commands == [sleep_command(True)]
+
+    left.shutdown()
+    right.shutdown()
+    assert left_transport.frames[-1] == BLANK_FRAME  # the lit one is blanked...
+    assert right_transport.frames == []  # ...the one that sleeps is left asleep
+
+
+def test_a_module_that_is_switched_off_is_neither_captured_for_nor_watched() -> None:
+    layout = Layout(left=(bars(),), right=(equalizer(),))
+
+    assert shown_layout(DisplaySettings(40, layout=layout, right_enabled=False)) == Layout(
+        left=(bars(),), right=()
+    )
+    assert wanted_capture(DisplaySettings(40, layout=layout, right_enabled=False)) is None
+    assert wanted_capture(DisplaySettings(40, layout=layout, left_enabled=False)) == (
+        CaptureRequest("microphone", 1)
+    )
+    # Stereo needs an equalizer on two lit modules.
+    assert wanted_capture(DisplaySettings(40, audio_source="system", left_enabled=False)) == (
+        CaptureRequest("system", 1)
+    )
+    # Swapped, the left module shows the right side's equalizer.
+    assert wanted_capture(
+        DisplaySettings(40, layout=layout, swap_panels=True, right_enabled=False)
+    ) == CaptureRequest("microphone", 1)
+
+
 def test_panel_worker_retries_sleep_after_a_lost_connection(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

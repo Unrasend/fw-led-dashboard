@@ -140,7 +140,52 @@ def test_settings_store_persists_updates_and_reloads_them(tmp_path: Path) -> Non
         "cpu_alert_celsius": 120,
         "layout": DEFAULT_LAYOUT.to_json(),
         "audio_source": "microphone",
+        "left_enabled": True,
+        "right_enabled": True,
     }
+
+
+def test_one_module_can_be_switched_off_and_stays_off_after_a_restart(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "display.json"
+    store = SettingsStore.load(path, default_brightness_percent=40)
+
+    with caplog.at_level(logging.INFO):
+        changed = store.update(right_enabled=False)
+
+    assert changed == DisplaySettings(40, right_enabled=False)
+    assert "right module switched off" in caplog.text
+    reloaded = SettingsStore.load(path, default_brightness_percent=40).current()
+    assert (reloaded.left_enabled, reloaded.right_enabled) == (True, False)
+
+
+def test_a_module_is_lit_only_while_the_led_matrix_and_its_own_switch_are_on() -> None:
+    settings = DisplaySettings(40, right_enabled=False)
+
+    assert (settings.panel_on("left"), settings.panel_on("right")) == (True, False)
+    assert settings.module_enabled("left") and not settings.module_enabled("right")
+    off = DisplaySettings(40, enabled=False, right_enabled=False)
+    assert (off.panel_on("left"), off.panel_on("right")) == (False, False)
+    assert off.module_enabled("left")  # its own switch is still on
+    # "Swap panels" moves the widgets, not the switch.
+    swapped = DisplaySettings(40, swap_panels=True, right_enabled=False)
+    assert (swapped.panel_on("left"), swapped.panel_on("right")) == (True, False)
+
+
+@pytest.mark.parametrize("field", ["left_enabled", "right_enabled"])
+def test_module_switches_take_only_true_or_false(field: str) -> None:
+    with pytest.raises(TypeError, match=field):
+        DisplaySettings(40, **{field: 1})
+
+
+def test_settings_saved_before_module_switches_keep_both_modules_on(tmp_path: Path) -> None:
+    path = tmp_path / "display.json"
+    path.write_text(json.dumps({"brightness_percent": 55, "enabled": True}), encoding="utf-8")
+
+    settings = SettingsStore.load(path, default_brightness_percent=40).current()
+
+    assert (settings.left_enabled, settings.right_enabled) == (True, True)
 
 
 def test_settings_store_persists_the_layout_and_the_sound_source(tmp_path: Path) -> None:
@@ -299,6 +344,8 @@ def test_handle_request_reports_and_changes_settings() -> None:
         "cpu_alert_celsius": 120,
         "layout": DEFAULT_LAYOUT.to_json(),
         "audio_source": "microphone",
+        "left_enabled": True,
+        "right_enabled": True,
         "panels": ["left", "right"],
     }
     assert (
@@ -314,6 +361,9 @@ def test_handle_request_reports_and_changes_settings() -> None:
     assert store.current().layout == SMALL_LAYOUT
     changed = handle_request(store, {"command": "set", "audio_source": "system"})
     assert changed["audio_source"] == "system"
+    changed = handle_request(store, {"command": "set", "left_enabled": False})
+    assert (changed["left_enabled"], changed["right_enabled"]) == (False, True)
+    assert handle_request(store, {"command": "set", "left_enabled": "no"})["ok"] is False
 
 
 def test_frames_are_sent_as_hex_and_come_back_unchanged() -> None:
@@ -426,6 +476,8 @@ def test_client_and_server_round_trip(
     assert client.set(swap_panels=True).swap_panels is True
     assert client.set(cpu_alert_celsius=88).cpu_alert_celsius == 88
     assert client.set(audio_source="system").audio_source == "system"
+    assert client.set(right_enabled=False).right_enabled is False
+    assert client.set(left_enabled=False, right_enabled=True).left_enabled is False
     assert store.current() == DisplaySettings(
         80,
         enabled=False,
@@ -433,6 +485,8 @@ def test_client_and_server_round_trip(
         cpu_alert_celsius=88,
         layout=SMALL_LAYOUT,
         audio_source="system",
+        left_enabled=False,
+        right_enabled=True,
     )
     assert client.frames() == FRAMES
     assert client.panels == ("left", "right")

@@ -197,3 +197,6 @@ def test_tray_summary_names_state_brightness_sound_and_swap() -> None:
     assert (state, title) == ("off", "LED Matrix: off, brightness 55 %")
     assert description == "Equalizer: system sound, panels swapped"
     assert tray_summary(DisplaySettings(40))[2] == "Equalizer: microphone"
+    assert tray_summary(DisplaySettings(40, right_enabled=False))[2] == (
+        "Equalizer: microphone, right module off"
+    )

@@ -4,8 +4,9 @@ Protocol: one JSON object per line, one request per connection.
   {"command": "status"}
   {"command": "set", "brightness_percent": 60, "enabled": false}   (every field optional)
   {"command": "frames"}
-Settable fields: brightness_percent, enabled, swap_panels, cpu_alert_celsius, layout (see
-layout.py), audio_source ("microphone" or "system").
+Settable fields: brightness_percent, enabled, left_enabled, right_enabled (one module off
+while the other stays on), swap_panels, cpu_alert_celsius, layout (see layout.py), audio_source
+("microphone" or "system").
 Answer: {"ok": true, <every field>, "panels": ["left", "right"]} or {"ok": false, "error":
 "..."}; "panels" names the modules the dashboard drives, one of them on a laptop with a single
 module. For "frames", {"ok": true, "left": "<hex>", "right": "<hex>"}: what each of those
@@ -37,7 +38,16 @@ CONNECTION_TIMEOUT_SECONDS = 1.0
 
 
 SETTABLE_FIELDS = frozenset(
-    {"brightness_percent", "enabled", "swap_panels", "cpu_alert_celsius", "layout", "audio_source"}
+    {
+        "brightness_percent",
+        "enabled",
+        "left_enabled",
+        "right_enabled",
+        "swap_panels",
+        "cpu_alert_celsius",
+        "layout",
+        "audio_source",
+    }
 )
 DEFAULT_CPU_ALERT_CELSIUS = 120
 
@@ -54,6 +64,10 @@ class DisplaySettings:
     cpu_alert_celsius: float = DEFAULT_CPU_ALERT_CELSIUS  # the CPU temperature blinks from here
     layout: Layout = DEFAULT_LAYOUT
     audio_source: str = "microphone"  # what the equalizer shows: microphone or system sound
+    # One module can be off while the other is on. These are the physical modules, left and
+    # right of the keyboard: "Swap panels" moves the widgets, not the switch.
+    left_enabled: bool = True
+    right_enabled: bool = True
 
     def __post_init__(self) -> None:
         brightness = self.brightness_percent
@@ -65,6 +79,10 @@ class DisplaySettings:
             raise TypeError("enabled must be true or false")
         if not isinstance(self.swap_panels, bool):
             raise TypeError("swap_panels must be true or false")
+        if not isinstance(self.left_enabled, bool):
+            raise TypeError("left_enabled must be true or false")
+        if not isinstance(self.right_enabled, bool):
+            raise TypeError("right_enabled must be true or false")
         alert = self.cpu_alert_celsius
         if isinstance(alert, bool) or not isinstance(alert, (int, float)):
             raise TypeError("cpu_alert_celsius must be a number")
@@ -77,6 +95,14 @@ class DisplaySettings:
             raise TypeError("layout must be a Layout")
         if self.audio_source not in AUDIO_SOURCES:
             raise ValueError(f"audio_source must be one of {', '.join(AUDIO_SOURCES)}")
+
+    def module_enabled(self, side: str) -> bool:
+        """The switch of the physical module on `side`, whatever the main switch says."""
+        return self.left_enabled if side == "left" else self.right_enabled
+
+    def panel_on(self, side: str) -> bool:
+        """Whether the physical module on `side` is lit: the LED Matrix is on and so is it."""
+        return self.enabled and self.module_enabled(side)
 
     def widgets_on(self, side: str) -> tuple[Widget, ...]:
         """The widgets the physical panel on `side` shows (the other side's when swapped)."""
@@ -92,6 +118,8 @@ class DisplaySettings:
             "cpu_alert_celsius": self.cpu_alert_celsius,
             "layout": self.layout.to_json(),
             "audio_source": self.audio_source,
+            "left_enabled": self.left_enabled,
+            "right_enabled": self.right_enabled,
         }
 
 
@@ -113,6 +141,8 @@ def settings_from_json(raw: Mapping[str, object], defaults: DisplaySettings) -> 
         cpu_alert_celsius=raw.get("cpu_alert_celsius", defaults.cpu_alert_celsius),  # type: ignore[arg-type]
         layout=layout,
         audio_source=raw.get("audio_source", defaults.audio_source),  # type: ignore[arg-type]
+        left_enabled=raw.get("left_enabled", defaults.left_enabled),  # type: ignore[arg-type]
+        right_enabled=raw.get("right_enabled", defaults.right_enabled),  # type: ignore[arg-type]
     )
 
 
@@ -189,10 +219,14 @@ class SettingsStore:
         cpu_alert_celsius: float | None = None,
         layout: Layout | None = None,
         audio_source: str | None = None,
+        left_enabled: bool | None = None,
+        right_enabled: bool | None = None,
     ) -> DisplaySettings:
         given = {
             "brightness_percent": brightness_percent,
             "enabled": enabled,
+            "left_enabled": left_enabled,
+            "right_enabled": right_enabled,
             "swap_panels": swap_panels,
             "cpu_alert_celsius": cpu_alert_celsius,
             "layout": layout,
@@ -208,6 +242,11 @@ class SettingsStore:
             self._save(updated)
         if updated.enabled != previous.enabled:
             self._logger.info("display turned %s", "on" if updated.enabled else "off")
+        for side in SIDES:
+            if updated.module_enabled(side) != previous.module_enabled(side):
+                self._logger.info(
+                    "%s module switched %s", side, "on" if updated.module_enabled(side) else "off"
+                )
         if updated.brightness_percent != previous.brightness_percent:
             self._logger.debug("display brightness %d%%", updated.brightness_percent)
         if updated.swap_panels != previous.swap_panels:
@@ -267,6 +306,8 @@ def handle_request(
                 cpu_alert_celsius=request.get("cpu_alert_celsius"),
                 layout=None if layout is None else layout_from_json(layout),
                 audio_source=request.get("audio_source"),
+                left_enabled=request.get("left_enabled"),
+                right_enabled=request.get("right_enabled"),
             )
         elif command == "frames" and frames is not None:
             shown = frames()
@@ -388,6 +429,8 @@ class ControlClient:
         cpu_alert_celsius: float | None = None,
         layout: Layout | None = None,
         audio_source: str | None = None,
+        left_enabled: bool | None = None,
+        right_enabled: bool | None = None,
     ) -> DisplaySettings:
         request: dict[str, object] = {"command": "set"}
         if brightness_percent is not None:
@@ -402,6 +445,10 @@ class ControlClient:
             request["layout"] = layout.to_json()
         if audio_source is not None:
             request["audio_source"] = audio_source
+        if left_enabled is not None:
+            request["left_enabled"] = left_enabled
+        if right_enabled is not None:
+            request["right_enabled"] = right_enabled
         return self._settings(self._request(request))
 
     def frames(self) -> dict[str, FramePixels]:

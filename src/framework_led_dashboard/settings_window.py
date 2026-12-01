@@ -78,6 +78,7 @@ GAP = 44  # between the two modules
 LABEL_HEIGHT = 26
 PANEL_WIDTH = FRAME_WIDTH * PITCH
 PANEL_HEIGHT = FRAME_HEIGHT * PITCH
+DIMMED_LEVEL = 0.3  # how bright a module that is switched off is drawn
 EDGE_GRAB = 5  # how close to a bottom edge a press starts a resize
 DRAG_THRESHOLD = 4
 FRAME_POLL_MS = 150
@@ -142,6 +143,7 @@ class PanelCanvas(Gtk.DrawingArea):
         self._on_drop = on_drop
         self._on_resize = on_resize
         self._sides: tuple[str, ...] = SIDES
+        self._dimmed: frozenset[str] = frozenset()  # modules switched off on their own
         self._frames: dict[str, FramePixels] | None = None
         self._widgets: dict[str, tuple[Widget, ...]] = {side: () for side in SIDES}
         self._selected: tuple[str, int] | None = None
@@ -173,6 +175,12 @@ class PanelCanvas(Gtk.DrawingArea):
         self._hover = self._drag = self._target = None
         self._fit()
         self.queue_draw()
+
+    def show_dimmed(self, sides: frozenset[str]) -> None:
+        """Draw these modules dimmed: they are switched off, but still there to arrange."""
+        if sides != self._dimmed:
+            self._dimmed = sides
+            self.queue_draw()
 
     def _fit(self) -> None:
         count = len(self._sides)
@@ -334,11 +342,12 @@ class PanelCanvas(Gtk.DrawingArea):
             cr.set_source_rgb(*PANEL_BODY)
             cr.fill()
             frame = None if self._frames is None else self._frames.get(side)
+            dim = DIMMED_LEVEL if side in self._dimmed else 1.0
             for row in range(FRAME_HEIGHT):
                 for column in range(FRAME_WIDTH):
                     value = 0 if frame is None else frame[row][column]
                     if value:
-                        level = 0.3 + 0.7 * value / 255
+                        level = (0.3 + 0.7 * value / 255) * dim
                         cr.set_source_rgb(*(channel * level for channel in LED_ON))
                     else:
                         cr.set_source_rgb(*LED_OFF)
@@ -462,7 +471,10 @@ class SettingsWindow(Gtk.ApplicationWindow):
             on_drop=self._canvas_dropped,
             on_resize=self._canvas_resized,
         )
-        main.pack_start(self._canvas, False, False, 0)
+        modules = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        modules.pack_start(self._canvas, False, False, 0)
+        modules.pack_start(self._build_module_switches(), False, False, 0)
+        main.pack_start(modules, False, False, 0)
         main.pack_start(self._build_side_column(), True, True, 0)
         outer.show_all()
 
@@ -501,6 +513,26 @@ class SettingsWindow(Gtk.ApplicationWindow):
         row.pack_start(swap_label, False, False, 6)
         row.pack_start(self._swap, False, False, 0)
         return row
+
+    def _build_module_switches(self) -> Gtk.Widget:
+        """A switch under each module, to turn one off while the other stays on. Hidden with a
+        single module: there the main switch does the same."""
+        self._module_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL, spacing=GAP, margin_start=MARGIN
+        )
+        self._module_switches: dict[str, Gtk.Switch] = {}
+        for side in SIDES:
+            switch = Gtk.Switch(halign=Gtk.Align.CENTER)
+            switch.set_tooltip_text(
+                f"Switches only the {side} module off or on. Its widgets are kept."
+            )
+            switch.connect("notify::active", self._on_switch, f"{side}_enabled")
+            holder = Gtk.Box()
+            holder.set_size_request(PANEL_WIDTH, -1)
+            holder.pack_start(switch, True, False, 0)
+            self._module_row.pack_start(holder, False, False, 0)
+            self._module_switches[side] = switch
+        return self._module_row
 
     def _build_side_column(self) -> Gtk.Widget:
         column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -716,7 +748,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
             self._flash(error)
         elif not self._flash_message:
             self._status.set_visible(False)
-        for control in (self._power, self._brightness, self._swap):
+        for control in (self._power, self._brightness, self._swap, self._module_row):
             control.set_sensitive(reachable)
         self._inspector_frame.set_sensitive(reachable)
         if settings is None:
@@ -734,14 +766,20 @@ class SettingsWindow(Gtk.ApplicationWindow):
             self._sides = sides
             self._canvas.show_sides(sides)
             relayout = True
-        for control in (self._swap_label, self._swap):  # one module: nothing to swap
+        # One module: nothing to swap, and the main switch is that module's switch.
+        for control in (self._swap_label, self._swap, self._module_row):
             control.set_visible(len(sides) > 1)
+        self._canvas.show_dimmed(
+            frozenset(side for side in sides if not settings.module_enabled(side))
+        )
         self._settings = settings
         self._layout = settings.layout
         self._updating = True
         self._power.set_active(settings.enabled)
         self._brightness.set_value(max(1, settings.brightness_percent))
         self._swap.set_active(settings.swap_panels)
+        for side, switch in self._module_switches.items():
+            switch.set_active(settings.module_enabled(side))
         self._updating = False
         if self._selected_widget() is None or (
             self._physical(self._selected[0]) not in sides  # type: ignore[index]
