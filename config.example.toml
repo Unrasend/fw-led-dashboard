@@ -5,6 +5,9 @@ animation_fps = 10
 # Each panel shows the other one's widgets. Only the starting value: "Swap panels" in the tray
 # or the settings window changes it live and remembers the choice.
 swap_panels = false
+# The settings window asks github.com, when you open it and at most once a day, whether a newer
+# release is out, and shows an "Update to X…" button if so. It never installs anything.
+check_for_updates = true
 
 # USB identities from `framework-led-dashboard --list-panels`; the installer fills them in.
 # With a single module one of the two stays empty (the installer uses [panels.left]).

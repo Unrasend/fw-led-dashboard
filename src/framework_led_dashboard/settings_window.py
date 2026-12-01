@@ -10,12 +10,17 @@ Click a widget
 to select it and change its settings on the right; drag it up or down or onto the other module;
 drag it into empty rows to place it there; drag the top or bottom edge of bars, the equalizer
 or a space to resize it. Every change is applied at once and the dashboard keeps it.
+
+The bottom line names this version and, when update_check finds a newer release, offers an
+"Update to X…" button that opens the README's update section in the browser; nothing is
+installed from here.
 """
 
 from __future__ import annotations
 
 import signal
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -63,6 +68,8 @@ from .layout_edit import (
 )
 from .led_icon import icon_pixbuf
 from .tray_model import SWAP_HINT
+from .update_check import UPDATE_URL, UpdateChecker, update_checks_enabled
+from .version import VERSION
 
 APP_ID = "io.github.unrasend.FwLedDashboard"
 PITCH = 10  # pixels per LED
@@ -409,9 +416,18 @@ def _rounded(cr, x: float, y: float, width: float, height: float, radius: float)
 
 
 class SettingsWindow(Gtk.ApplicationWindow):
-    def __init__(self, application: Gtk.Application, client: ControlClient) -> None:
+    def __init__(
+        self,
+        application: Gtk.Application,
+        client: ControlClient,
+        *,
+        newer_version: Callable[[], str | None] | None = None,
+    ) -> None:
+        """`newer_version` answers with a release newer than this copy, or None; it may take a
+        few seconds (it asks GitHub), so it runs off the main loop. Without it, no check."""
         super().__init__(application=application, title="LED Matrix")
         self._client = client
+        self._closed = False
         self._settings: DisplaySettings | None = None
         self._sides: tuple[str, ...] = SIDES  # the modules the dashboard drives: both, or one
         self._layout: Layout | None = None
@@ -454,6 +470,10 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self._status_source = GLib.timeout_add_seconds(STATUS_POLL_SECONDS, self._poll_status)
         self.refresh()
         self._poll_frames()
+        if newer_version is not None:
+            threading.Thread(
+                target=self._look_for_update, args=(newer_version,), name="update-check", daemon=True
+            ).start()
 
     # building ------------------------------------------------------------------------------
 
@@ -508,7 +528,19 @@ class SettingsWindow(Gtk.ApplicationWindow):
         reset = Gtk.Button(label="Reset layout", halign=Gtk.Align.START)
         reset.set_tooltip_text("Go back to the layout the dashboard starts with")
         reset.connect("clicked", self._on_reset)
-        column.pack_start(reset, False, False, 0)
+        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        bottom.pack_start(reset, False, False, 0)
+        self._update_button = Gtk.Button()  # "Update to 1.8.0…" once that release is known
+        self._update_button.set_tooltip_text(
+            "Opens the update command on the project's GitHub page. Nothing is installed from here."
+        )
+        self._update_button.connect("clicked", self._on_update_clicked)
+        self._update_button.set_no_show_all(True)  # shown once a newer release is known
+        self._version = Gtk.Label(label=f"Version {VERSION}")
+        self._version.get_style_context().add_class("dim-label")
+        bottom.pack_end(self._update_button, False, False, 0)
+        bottom.pack_end(self._version, False, False, 0)
+        column.pack_start(bottom, False, False, 0)
         return column
 
     def _rebuild_inspector(self) -> None:
@@ -1004,6 +1036,29 @@ class SettingsWindow(Gtk.ApplicationWindow):
             self._selected = None
             self._change_layout(default_layout())
 
+    # updates -------------------------------------------------------------------------------
+
+    def _look_for_update(self, newer_version: Callable[[], str | None]) -> None:
+        """In a thread of its own: the answer may wait for the network."""
+        try:
+            latest = newer_version()
+        except (OSError, ValueError):
+            return
+        if latest is not None:
+            GLib.idle_add(self._show_update, latest)
+
+    def _show_update(self, latest: str) -> bool:
+        if not self._closed:
+            self._update_button.set_label(f"Update to {latest}…")
+            self._update_button.show()
+        return False
+
+    def _on_update_clicked(self, _button: Gtk.Button) -> None:
+        try:
+            Gtk.show_uri_on_window(self, UPDATE_URL, Gdk.CURRENT_TIME)
+        except GLib.Error:
+            self._flash(f"Could not open the browser. The update command is at {UPDATE_URL}")
+
     # quick controls ------------------------------------------------------------------------
 
     def _on_switch(self, switch: Gtk.Switch, _property: object, field: str) -> None:
@@ -1064,6 +1119,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
         return False
 
     def _on_destroy(self, _window: Gtk.Window) -> None:
+        self._closed = True
         GLib.source_remove(self._frame_source)
         GLib.source_remove(self._status_source)
         if self._inspector_source is not None:
@@ -1093,7 +1149,10 @@ def run_settings(client: ControlClient | None = None) -> int:
 
     def on_activate(app: Gtk.Application) -> None:
         if not windows:
-            windows.append(SettingsWindow(app, client or ControlClient()))
+            newer_version = UpdateChecker().newer_version if update_checks_enabled() else None
+            windows.append(
+                SettingsWindow(app, client or ControlClient(), newer_version=newer_version)
+            )
         windows[0].present_with_time(Gtk.get_current_event_time())
 
     app.connect("activate", on_activate)

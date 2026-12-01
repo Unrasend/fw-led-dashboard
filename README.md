@@ -121,9 +121,22 @@ settings window draws just that module, and *Swap panels* is gone from it and fr
 When you add a second module, put its identity from `--list-panels` into `[panels.right]` of
 the config and restart the service.
 
-**Update:** run the same `wget … | bash` line again (or `git pull` and `./install.sh` in a
-checkout). **Remove** — stops and removes the service, the tray, the menu entry and the
-program; keeps your config and tray settings:
+### Update
+
+Run the same line again; your config, layout and settings are kept:
+
+```bash
+wget -qO- https://github.com/Unrasend/fw-led-dashboard/releases/latest/download/install.sh | bash
+```
+
+In a checkout: `git pull` and `./install.sh`. The settings window tells you when a newer
+release is out: an *Update to X…* button appears at the bottom and opens this section. It never installs anything itself; see
+[Location and privacy](#configuration) for what the check sends.
+
+### Remove
+
+This stops and removes the service, the tray, the menu entry and the program; it keeps your
+config and tray settings:
 
 ```bash
 wget -qO- https://github.com/Unrasend/fw-led-dashboard/releases/latest/download/install.sh | bash -s -- --uninstall
@@ -245,6 +258,7 @@ config and restart it.
 | `--run PATH` | run the dashboard in the foreground until Ctrl+C / SIGTERM |
 | `--tray` | show the tray icon |
 | `--settings` | open the settings window (or raise it if it is open) |
+| `--version` | print the version |
 
 ## Configuration
 
@@ -256,6 +270,7 @@ Restart the service after editing it.
 | `brightness_percent` | `40` | starting brightness; the tray and the settings window override it |
 | `animation_fps` | `10` | frame-rate cap per panel (the hardware tops out near 7) |
 | `swap_panels` | `false` | starting value of *Swap panels*; the tray and the settings window override it |
+| `check_for_updates` | `true` | the settings window may ask github.com whether a newer release is out; `false` turns that off |
 | `panels.left.identity`, `panels.right.identity` | detected | USB serial or location from `--list-panels`; with a single module one of them stays empty |
 | `location.latitude`, `location.longitude` | unset | fixed coordinates for the weather; skips geolocation |
 | `location.ip_lookup_enabled` | `true` | allow IP geolocation via ipwho.is |
@@ -268,6 +283,11 @@ Restart the service after editing it.
 **Location and privacy:** explicit coordinates win. Otherwise the IP-based location is used
 only when no VPN is detected (so a VPN exit country never ends up in the cache), then the last
 cached location, then the city of the system time zone. Weather requests send only coordinates.
+
+**Update check:** when you open the settings window — and at most once a day — it asks
+github.com where `releases/latest` points and reads the version from the answer. Nothing else is
+sent or downloaded, the daemon and the tray never ask, and `check_for_updates = false` turns it
+off.
 
 ## Troubleshooting
 

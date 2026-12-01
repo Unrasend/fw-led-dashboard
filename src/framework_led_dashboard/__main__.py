@@ -11,6 +11,7 @@ from pathlib import Path
 from .app import panel_targets, run_dashboard
 from .config import ConfigError, DashboardConfig, fill_panel_identities, load_config
 from .device_discovery import MatrixDevice, list_system_matrix_devices
+from .version import VERSION
 
 PanelLister = Callable[[], Sequence[MatrixDevice]]
 DashboardRunner = Callable[[DashboardConfig], int]
@@ -41,6 +42,7 @@ def main(
     gui_runner: GuiRunner = _run_gui,
 ) -> int:
     parser = argparse.ArgumentParser(prog="framework-led-dashboard")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument(
         "--check-config",

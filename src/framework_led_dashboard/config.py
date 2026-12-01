@@ -69,6 +69,8 @@ class DashboardConfig:
     # Frame-rate cap per panel; grayscale tops out near 7 FPS in firmware, so 10 = hardware-bound.
     animation_fps: int = 10
     swap_panels: bool = False
+    # The settings window asks GitHub, at most once a day, whether a newer release is out.
+    check_for_updates: bool = True
     panels: PanelsConfig = PanelsConfig()
     location: LocationConfig = LocationConfig()
     updates: UpdateIntervalsConfig = UpdateIntervalsConfig()
@@ -124,6 +126,7 @@ def parse_config(raw: Mapping[str, Any]) -> DashboardConfig:
             "brightness_percent",
             "animation_fps",
             "swap_panels",
+            "check_for_updates",
             "panels",
             "location",
             "updates",
@@ -140,6 +143,7 @@ def parse_config(raw: Mapping[str, Any]) -> DashboardConfig:
         raise ConfigError("animation_fps must be between 1 and 30")
 
     swap_panels = _boolean(raw, "swap_panels", False)
+    check_for_updates = _boolean(raw, "check_for_updates", True)
     panels = _parse_panels(_table(raw, "panels"))
     location = _parse_location(_table(raw, "location"))
     updates = _parse_updates(_table(raw, "updates"))
@@ -149,6 +153,7 @@ def parse_config(raw: Mapping[str, Any]) -> DashboardConfig:
         brightness_percent=brightness,
         animation_fps=animation_fps,
         swap_panels=swap_panels,
+        check_for_updates=check_for_updates,
         panels=panels,
         location=location,
         updates=updates,
