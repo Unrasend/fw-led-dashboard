@@ -185,7 +185,7 @@ is on every current desktop distribution).
 ## Using it
 
 <p align="center">
-  <img src="docs/settings-window.png" width="560" alt="The settings window: both LED Matrix modules drawn LED for LED with outlines around their widgets, the bars selected, and on the right the source and blink rule of each bar and its height">
+  <img src="docs/settings-window.png" width="560" alt="The settings window: both LED Matrix modules drawn LED for LED with outlines around their widgets and an on/off switch under each, the bars selected, and on the right the source and blink rule of each bar and its height">
 </p>
 
 **Settings window** — *LED Matrix Dashboard* in the application menu, or *Settings…* in the

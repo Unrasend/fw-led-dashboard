@@ -105,6 +105,8 @@
             space.</li>
           <li><strong>Add</strong> a weather icon, a temperature, bars, an equalizer, a line or
             space; <em>Delete</em> removes one, <em>Reset layout</em> starts over.</li>
+          <li><strong>Switch one module off</strong> with the switch under it: the other one
+            keeps running, and its widgets stay where you put them.</li>
         </ul>
         <p class="muted">
           Every change shows on the modules at once and is kept. The window is a process of its
@@ -114,7 +116,7 @@
       </div>
       <figure class="settings-shot">
         <img src="settings-window.png" width="758" height="840" loading="lazy"
-          alt="The settings window: both LED Matrix modules drawn LED for LED with outlines around their widgets, the bars selected, and on the right the source and blink rule of each bar and its height">
+          alt="The settings window: both LED Matrix modules drawn LED for LED with outlines around their widgets and an on/off switch under each, the bars selected, and on the right the source and blink rule of each bar and its height">
       </figure>
     </section>
 
@@ -129,7 +131,8 @@
         It downloads release 1.9.0 into <code>~/.local/share/framework-led-dashboard</code>,
         detects your panels (one or two), writes <code>~/.config/framework-led-dashboard/config.toml</code>,
         starts the <code>framework-led-dashboard</code> systemd user service and adds the tray
-        icon to your session. Run the same line again to update.
+        icon to your session. Run the same line again to update; the settings window tells you
+        when a newer release is out, with a button that opens the command.
       </p>
 
       <div class="columns">
