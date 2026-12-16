@@ -255,7 +255,8 @@ installed_mode() {
     fi
 }
 
-# remove_docker_images [KEEP] - every framework-led-dashboard image but the tag KEEP.
+# remove_docker_images [KEEP] - every framework-led-dashboard image but the tag KEEP. One a
+# container still runs from stays, so call this once the service runs the image to keep.
 remove_docker_images() {
     command -v docker >/dev/null || return 0
     local image
@@ -274,7 +275,6 @@ install_docker_image() {
     # containers' DNS; the dashboard's own container gets a network of its own.
     docker build --network host --tag "$DOCKER_IMAGE:$VERSION" \
         --build-arg "VERSION=$VERSION" "$PROJECT_DIR" || fail "the Docker image did not build"
-    remove_docker_images "$VERSION"
     sed "s|@VERSION@|$VERSION|" "$PROJECT_DIR/packaging/framework-led-dashboard-docker" \
         >"$DOCKER_BIN.new"
     chmod 755 "$DOCKER_BIN.new"
@@ -429,6 +429,11 @@ install_dashboard() {
     systemctl --user daemon-reload
     systemctl --user enable "$SERVICE"
     systemctl --user restart "$SERVICE"
+    if [[ "$MODE" == docker ]]; then
+        # Only now: until the restart the old container still runs from the previous
+        # version's image, and Docker does not remove an image that is in use.
+        remove_docker_images "$VERSION"
+    fi
     if [[ "$MODE" == native && "$installed" == docker ]]; then
         rm -f "$DOCKER_BIN"
         docker network rm framework-led-dashboard >/dev/null 2>&1 || true

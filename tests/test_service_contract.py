@@ -705,6 +705,61 @@ def test_install_script_offers_docker_and_native_and_removes_the_image_on_uninst
     assert 'docker build --network host --tag "$DOCKER_IMAGE:$VERSION"' in text
 
 
+FAKE_DOCKER = r"""
+# Two versions' images; like Docker, it refuses to remove the one a container runs from.
+echo "$*" >>"$HOME/docker.log"
+if [[ "$1 $2" == "image ls" ]]; then
+    for tag in 1.0 2.0; do
+        [[ -e "$HOME/removed-$tag" ]] || echo "framework-led-dashboard:$tag"
+    done
+elif [[ "$1 $2" == "image rm" ]]; then
+    [[ "$3" != "$(<"$HOME/running")" ]] || exit 1
+    : >"$HOME/removed-${3#*:}"  # builtins only: the tests leave next to nothing on PATH
+fi
+"""
+
+
+def _images_left(tmp_path: Path) -> list[str]:
+    return [tag for tag in ("1.0", "2.0") if not (tmp_path / f"removed-{tag}").exists()]
+
+
+def test_an_update_removes_the_old_image_once_no_container_runs_from_it(tmp_path: Path) -> None:
+    # 1.10.0 removed the old images right after the build, while the old container was
+    # still up: Docker refused, and every update left the previous image (122 MB) behind.
+    (tmp_path / "running").write_text("framework-led-dashboard:1.0", encoding="utf-8")
+    script = (
+        "remove_docker_images 2.0; "  # the old container is still up: not an error, no effect
+        'echo "while the old one runs: $(docker image ls | wc -l) images"; '
+        'echo framework-led-dashboard:2.0 >"$HOME/running"; '
+        "remove_docker_images 2.0"
+    )
+
+    output = _sourced(
+        script, tmp_path=tmp_path, path_tools={"docker": FAKE_DOCKER, "wc": 'exec /usr/bin/wc "$@"'}
+    )
+
+    assert "while the old one runs: 2 images" in output
+    assert _images_left(tmp_path) == ["2.0"]
+
+
+def test_building_the_image_leaves_the_running_versions_image_alone(tmp_path: Path) -> None:
+    (tmp_path / ".local" / "share" / "framework-led-dashboard" / "bin").mkdir(parents=True)
+    real = {name: f'exec {shutil.which(name)} "$@"' for name in ("sed", "chmod", "mv")}
+
+    _sourced("install_docker_image", tmp_path=tmp_path, path_tools={"docker": FAKE_DOCKER, **real})
+
+    calls = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
+    assert any(call.startswith("build ") for call in calls)
+    assert not any(call.startswith("image rm") for call in calls)
+
+
+def test_install_removes_old_images_after_the_service_restarted_on_the_new_one() -> None:
+    body = _function_body(INSTALL_SCRIPT.read_text(encoding="utf-8"), "install_dashboard")
+
+    restarted = body.index('systemctl --user restart "$SERVICE"')
+    assert body.index("install_docker_image") < restarted < body.index('remove_docker_images "$VERSION"')
+
+
 def test_docker_image_knows_time_zones_so_the_clock_is_not_in_utc() -> None:
     # The wrapper passes the desktop's zone by name (TZ=Europe/Prague); without the zone
     # database in the image that name means nothing and the clock widget shows UTC.
