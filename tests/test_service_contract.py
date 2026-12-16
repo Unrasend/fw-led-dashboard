@@ -563,13 +563,17 @@ def test_docker_wrapper_can_use_another_network_when_asked(tmp_path: Path) -> No
     assert command[command.index("--network") + 1] == "host"
 
 
-def _run_wrapper_with_fake_docker(tmp_path: Path, run_script: str) -> subprocess.CompletedProcess[str]:
+def _run_wrapper_with_fake_docker(
+    tmp_path: Path, run_script: str, *, stop_script: str = "", **env: str
+) -> subprocess.CompletedProcess[str]:
     """Run the wrapper for real against a `docker` that logs each `run` and then does
-    `run_script` (shell, $1 = how many runs so far); its other commands succeed."""
+    `run_script` (shell, $1 = how many runs so far); `stop` does `stop_script`, and its
+    other commands succeed."""
     fake = tmp_path / "bin" / "docker"
     fake.parent.mkdir()
     fake.write_text(
         "#!/bin/bash\n"
+        f'if [[ "$1" == stop ]]; then {stop_script or ":"}; exit 0; fi\n'
         '[[ "$1" == run ]] || exit 0\n'
         f'printf \'%s\\n\' "$*" >> {tmp_path}/runs\n'
         f'set -- "$(wc -l < {tmp_path}/runs)"\n'
@@ -580,7 +584,7 @@ def _run_wrapper_with_fake_docker(tmp_path: Path, run_script: str) -> subprocess
     config = tmp_path / "home" / ".config" / "framework-led-dashboard"
     config.mkdir(parents=True)
     (config / "config.toml").write_text("", encoding="utf-8")
-    env = _wrapper_env(tmp_path, PATH=f"{fake.parent}:{os.environ['PATH']}")
+    env = _wrapper_env(tmp_path, PATH=f"{fake.parent}:{os.environ['PATH']}", **env)
     return subprocess.run(
         ["/bin/bash", str(_wrapper(tmp_path))],
         capture_output=True, text=True, check=False, env=env, timeout=30,
@@ -630,6 +634,34 @@ def test_docker_wrapper_does_not_start_again_once_asked_to_stop(tmp_path: Path) 
 
     assert result.returncode == PORTS_CHANGED
     assert len(_runs(tmp_path)) == 1
+
+
+def test_docker_wrapper_starts_the_container_again_in_a_new_time_zone(tmp_path: Path) -> None:
+    # The container gets the zone once, as TZ: its clock and its weather city stayed in
+    # Prague after the desktop moved to Vilnius, until the service was restarted by hand.
+    _serial_port(tmp_path, "ttyACM0")
+    zoneinfo = tmp_path / "zoneinfo" / "Europe"
+    zoneinfo.mkdir(parents=True)
+    for city in ("Prague", "Vilnius"):
+        (zoneinfo / city).write_bytes(b"TZif")
+    localtime = tmp_path / "localtime"
+    localtime.symlink_to(zoneinfo / "Prague")
+    # The first container sees the zone change under it and runs until `docker stop`.
+    result = _run_wrapper_with_fake_docker(
+        tmp_path,
+        f'[[ $1 == 1 ]] || exit 0\necho $$ > {tmp_path}/running\n'
+        f"ln -s {zoneinfo}/Vilnius {tmp_path}/next && mv -T {tmp_path}/next {localtime}\n"
+        "exec sleep 20",
+        stop_script=f'kill "$(< {tmp_path}/running)"',
+        TZ="",
+        LED_DASHBOARD_LOCALTIME=str(localtime),
+        LED_DASHBOARD_ZONE_CHECK_SECONDS="0.1",
+    )
+
+    assert result.returncode == 0, result.stderr
+    first, second = _runs(tmp_path)
+    assert "TZ=Europe/Prague" in first and "TZ=Europe/Vilnius" in second
+    assert "Time zone changed to Europe/Vilnius, starting again" in result.stderr
 
 
 def test_docker_wrapper_and_daemon_agree_on_the_restart_contract() -> None:
@@ -767,4 +799,4 @@ def test_docker_image_knows_time_zones_so_the_clock_is_not_in_utc() -> None:
     wrapper = DOCKER_WRAPPER.read_text(encoding="utf-8")
 
     assert re.search(r"^RUN apk add .*\btzdata\b", dockerfile, flags=re.MULTILINE)
-    assert 'COMMAND+=(--env "TZ=$zone")' in wrapper
+    assert 'COMMAND+=(--env "TZ=$ZONE")' in wrapper

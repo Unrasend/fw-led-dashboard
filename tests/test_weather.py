@@ -19,6 +19,7 @@ from framework_led_dashboard.location import (
     VpnDetector,
     VpnState,
     timezone_city,
+    timezone_name,
 )
 from framework_led_dashboard.right_panel import render_right_panel
 from framework_led_dashboard.weather import (
@@ -137,6 +138,73 @@ def test_failed_ip_lookup_falls_back_to_timezone_city() -> None:
     assert resolver.resolve() == Coordinates(50.0755, 14.4378, LocationSource.TIMEZONE)
 
 
+VILNIUS = Coordinates(54.6892, 25.2798, LocationSource.TIMEZONE)
+
+
+@pytest.mark.parametrize("cached_zone", ["Europe/Prague", None])
+def test_a_cache_from_another_time_zone_gives_way_to_the_new_zones_city(
+    cached_zone: str | None,
+) -> None:
+    # The Docker variant never sees a VPN, so it never looks the IP up: a location cached in
+    # Prague by the plain service (None: before the zone was kept) showed Prague's weather
+    # in Vilnius for good.
+    resolver = LocationResolver(
+        LocationConfig(),
+        vpn_status=lambda: VpnState.UNKNOWN,
+        ip_lookup=lambda: (_ for _ in ()).throw(AssertionError("IP lookup called")),
+        load_cache=lambda: CachedLocation(50.088, 14.4208, saved_at=100, timezone=cached_zone),
+        timezone_lookup=lambda: VILNIUS,
+        current_timezone=lambda: "Europe/Vilnius",
+        clock=lambda: 1000,
+    )
+
+    assert resolver.resolve() == VILNIUS
+
+
+def test_a_cache_from_the_same_time_zone_still_wins_over_its_city() -> None:
+    resolver = LocationResolver(
+        LocationConfig(),
+        vpn_status=lambda: VpnState.ACTIVE,
+        ip_lookup=lambda: (_ for _ in ()).throw(AssertionError("IP lookup called")),
+        load_cache=lambda: CachedLocation(49.2, 16.6, saved_at=100, timezone="Europe/Prague"),
+        timezone_lookup=lambda: (_ for _ in ()).throw(AssertionError("zone city looked up")),
+        current_timezone=lambda: "Europe/Prague",
+        clock=lambda: 10**9,  # however old
+    )
+
+    assert resolver.resolve() == Coordinates(49.2, 16.6, LocationSource.CACHE)
+
+
+def test_a_cache_is_kept_when_the_time_zone_cannot_be_read() -> None:
+    resolver = LocationResolver(
+        LocationConfig(),
+        vpn_status=lambda: VpnState.UNKNOWN,
+        ip_lookup=lambda: None,
+        load_cache=lambda: CachedLocation(49.2, 16.6, saved_at=100, timezone="Europe/Prague"),
+        current_timezone=lambda: None,
+    )
+
+    assert resolver.resolve() == Coordinates(49.2, 16.6, LocationSource.CACHE)
+
+
+def test_a_fresh_ip_cache_from_another_time_zone_is_looked_up_again_and_saved_with_the_zone() -> (
+    None
+):
+    saved: list[CachedLocation] = []
+    resolver = LocationResolver(
+        LocationConfig(ip_lookup_ttl_seconds=3600),
+        vpn_status=lambda: VpnState.INACTIVE,
+        ip_lookup=lambda: Coordinates(54.6872, 25.2797, LocationSource.IP),
+        load_cache=lambda: CachedLocation(50.088, 14.4208, saved_at=900, timezone="Europe/Prague"),
+        save_cache=saved.append,
+        current_timezone=lambda: "Europe/Vilnius",
+        clock=lambda: 1000,
+    )
+
+    assert resolver.resolve() == Coordinates(54.6872, 25.2797, LocationSource.IP)
+    assert saved == [CachedLocation(54.6872, 25.2797, saved_at=1000, timezone="Europe/Vilnius")]
+
+
 def test_ip_location_client_requests_only_coordinates() -> None:
     requested_urls: list[str] = []
 
@@ -184,10 +252,30 @@ def test_json_location_cache_round_trips_private_file(tmp_path: Path) -> None:
     assert cache.load() == CachedLocation(50.0755, 14.4378, 1234.5)
     assert path.stat().st_mode & 0o777 == 0o600
 
+    cache.save(CachedLocation(54.6872, 25.2797, saved_at=1300, timezone="Europe/Vilnius"))
 
-def test_json_location_cache_rejects_untrusted_payload(tmp_path: Path) -> None:
+    assert cache.load() == CachedLocation(54.6872, 25.2797, 1300, "Europe/Vilnius")
+
+
+def test_json_location_cache_reads_a_cache_written_before_the_zone_was_kept(
+    tmp_path: Path,
+) -> None:
     path = tmp_path / "location.json"
-    path.write_text('{"latitude": true, "longitude": 14, "saved_at": 1}', encoding="utf-8")
+    path.write_text('{"latitude":50.088,"longitude":14.4208,"saved_at":1795616450.0}', "utf-8")
+
+    assert JsonLocationCache(path).load() == CachedLocation(50.088, 14.4208, 1795616450.0, None)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"latitude": true, "longitude": 14, "saved_at": 1}',
+        '{"latitude": 50, "longitude": 14, "saved_at": 1, "timezone": 7}',
+    ],
+)
+def test_json_location_cache_rejects_untrusted_payload(tmp_path: Path, body: str) -> None:
+    path = tmp_path / "location.json"
+    path.write_text(body, encoding="utf-8")
 
     with pytest.raises(ValueError, match="location cache"):
         JsonLocationCache(path).load()
@@ -734,3 +822,17 @@ def test_timezone_city_prefers_a_zone_named_in_tz(tmp_path: Path, tz: str, city:
     )
 
     assert found == city
+
+
+def test_timezone_name_reads_the_zone_from_tz_or_the_localtime_link(tmp_path: Path) -> None:
+    zoneinfo = tmp_path / "usr" / "share" / "zoneinfo" / "Europe"
+    zoneinfo.mkdir(parents=True)
+    (zoneinfo / "Vilnius").write_bytes(b"TZif")
+    localtime = tmp_path / "localtime"
+    localtime.symlink_to(zoneinfo / "Vilnius")
+    files = {"timezone_file": tmp_path / "missing", "localtime_file": localtime}
+
+    assert timezone_name(**files, environ={}) == "Europe/Vilnius"
+    assert timezone_name(**files, environ={"TZ": "UTC"}) == "UTC"
+    assert timezone_name(timezone_file=tmp_path / "missing", localtime_file=tmp_path / "gone",
+                         environ={}) is None

@@ -49,6 +49,9 @@ class CachedLocation:
     latitude: float
     longitude: float
     saved_at: float
+    # The desktop's time zone when it was saved, e.g. Europe/Prague; None in caches written
+    # before the zone was kept, and when there was no zone to read.
+    timezone: str | None = None
 
     def __post_init__(self) -> None:
         Coordinates(self.latitude, self.longitude, LocationSource.CACHE)
@@ -56,6 +59,8 @@ class CachedLocation:
             raise TypeError("saved_at must be a finite number")
         if not math.isfinite(self.saved_at):
             raise ValueError("saved_at must be a finite number")
+        if self.timezone is not None and not isinstance(self.timezone, str):
+            raise TypeError("timezone must be a string")
 
 
 class IpLocationClient:
@@ -125,6 +130,7 @@ class JsonLocationCache:
                 _external_number(payload.get("latitude"), "latitude"),
                 _external_number(payload.get("longitude"), "longitude"),
                 _external_number(payload.get("saved_at"), "saved_at"),
+                payload.get("timezone"),
             )
         except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as error:
             raise ValueError("invalid location cache") from error
@@ -138,6 +144,7 @@ class JsonLocationCache:
                     "latitude": location.latitude,
                     "longitude": location.longitude,
                     "saved_at": location.saved_at,
+                    "timezone": location.timezone,
                 },
                 separators=(",", ":"),
             ),
@@ -147,29 +154,42 @@ class JsonLocationCache:
         temporary_path.replace(self._path)
 
 
+def timezone_name(
+    *,
+    timezone_file: str | Path = "/etc/timezone",
+    localtime_file: str | Path = "/etc/localtime",
+    environ: Mapping[str, str] = os.environ,
+) -> str | None:
+    """The system time zone, e.g. Europe/Prague; None when none can be read."""
+    # A zone name in TZ first: the Docker variant passes the desktop's zone there (a
+    # container's /etc/localtime is not the desktop's). A path in TZ is left to the files.
+    zone = environ.get("TZ", "").lstrip(":")
+    name: str | None = zone if zone and not zone.startswith("/") else None
+    try:
+        if name is None:
+            name = Path(timezone_file).read_text(encoding="utf-8").strip()
+    except OSError:
+        try:
+            resolved = Path(localtime_file).resolve(strict=True)
+            marker = resolved.parts.index("zoneinfo")
+            name = "/".join(resolved.parts[marker + 1 :])
+        except (OSError, ValueError):
+            return None
+    return name or None
+
+
 def timezone_city(
     *,
     timezone_file: str | Path = "/etc/timezone",
     localtime_file: str | Path = "/etc/localtime",
     environ: Mapping[str, str] = os.environ,
 ) -> str | None:
-    # A zone name in TZ first: the Docker variant passes the desktop's zone there (a
-    # container's /etc/localtime is not the desktop's). A path in TZ is left to the files.
-    zone = environ.get("TZ", "").lstrip(":")
-    timezone_name: str | None = zone if zone and not zone.startswith("/") else None
-    try:
-        if timezone_name is None:
-            timezone_name = Path(timezone_file).read_text(encoding="utf-8").strip()
-    except OSError:
-        try:
-            resolved = Path(localtime_file).resolve(strict=True)
-            marker = resolved.parts.index("zoneinfo")
-            timezone_name = "/".join(resolved.parts[marker + 1 :])
-        except (OSError, ValueError):
-            return None
-    if not timezone_name or "/" not in timezone_name:
+    zone = timezone_name(
+        timezone_file=timezone_file, localtime_file=localtime_file, environ=environ
+    )
+    if zone is None or "/" not in zone:
         return None
-    city = timezone_name.rsplit("/", 1)[-1].replace("_", " ").strip()
+    city = zone.rsplit("/", 1)[-1].replace("_", " ").strip()
     return city if len(city) >= 2 else None
 
 
@@ -238,6 +258,7 @@ class LocationResolver:
         load_cache: Callable[[], CachedLocation | None] = lambda: None,
         save_cache: Callable[[CachedLocation], None] = lambda _location: None,
         timezone_lookup: Callable[[], Coordinates | None] = lambda: None,
+        current_timezone: Callable[[], str | None] = lambda: None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._config = config
@@ -246,6 +267,7 @@ class LocationResolver:
         self._load_cache = load_cache
         self._save_cache = save_cache
         self._timezone_lookup = timezone_lookup
+        self._current_timezone = current_timezone
         self._clock = clock
 
     def resolve(self) -> Coordinates | None:
@@ -256,14 +278,21 @@ class LocationResolver:
                 LocationSource.EXPLICIT,
             )
 
+        zone = self._current_timezone()
         cached = self._safe_load_cache()
+        if cached is not None and zone is not None and cached.timezone != zone:
+            # Saved under another time zone (or by a version that did not note the zone): you
+            # have likely moved since. Without an IP lookup - a VPN, or the Docker variant,
+            # which never sees one - nothing would replace it, so the new zone's city is the
+            # better guess.
+            cached = None
         now = self._clock()
         if self._config.ip_lookup_enabled and self._vpn_status() is VpnState.INACTIVE:
             if cached is not None and 0 <= now - cached.saved_at < self._config.ip_lookup_ttl_seconds:
                 return Coordinates(cached.latitude, cached.longitude, LocationSource.CACHE)
             location = self._safe_ip_lookup()
             if location is not None:
-                saved = CachedLocation(location.latitude, location.longitude, now)
+                saved = CachedLocation(location.latitude, location.longitude, now, zone)
                 try:
                     self._save_cache(saved)
                 except OSError:

@@ -182,9 +182,10 @@ sound server nor the runtime folder. Run `framework-led-dashboard-docker --print
 exact `docker run` command.
 
 Differences: the container cannot see a VPN, so it never looks your location up by IP — it
-uses `latitude`/`longitude` from the config, the last cached location, or your time zone's city.
-The *Disk* bar shows the file system Docker keeps its containers on. The clock shows the time
-zone the desktop had when the container started: after changing it, restart the service.
+uses `latitude`/`longitude` from the config, the last cached location if it was saved in your
+current time zone, or your time zone's city. The *Disk* bar shows the file system Docker keeps
+its containers on. Within a minute of a time zone change the container starts again with the
+new zone, and the clock and the weather follow it; the panels go dark for a few seconds.
 PipeWire is required (it is on every current desktop distribution).
 
 ## Using it
@@ -297,7 +298,9 @@ Restart the service after editing it.
 
 **Location and privacy:** explicit coordinates win. Otherwise the IP-based location is used
 only when no VPN is detected (so a VPN exit country never ends up in the cache), then the last
-cached location, then the city of the system time zone. Weather requests send only coordinates.
+cached location, then the city of the system time zone. A cached location saved under another
+time zone is not used: after a move the zone's city is the better guess. Weather requests send
+only coordinates.
 
 **Update check:** when you open the settings window — and at most once a day — it asks
 github.com where `releases/latest` points and reads the version from the answer. Nothing else is

@@ -39,6 +39,7 @@ from .location import (
     OpenMeteoGeocoder,
     VpnDetector,
     timezone_city,
+    timezone_name,
 )
 from .matrix_transport import (
     MatrixTransport,
@@ -699,6 +700,7 @@ def _location_resolver(config: DashboardConfig) -> LocationResolver:
         load_cache=cache.load,
         save_cache=cache.save,
         timezone_lookup=lambda: geocoder.lookup_city(timezone_city()),
+        current_timezone=timezone_name,
     )
 
 

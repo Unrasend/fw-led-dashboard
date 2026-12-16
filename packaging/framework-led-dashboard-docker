@@ -14,7 +14,9 @@
 #     could not reach itself (NetBird, Tailscale, systemd-resolved behind a firewall).
 #     LED_DASHBOARD_DOCKER_NETWORK=host shares the desktop's network instead, as a last resort:
 #     the container then reaches whatever listens on the desktop's loopback.
-# It runs as you, without capabilities or new privileges, on a read-only root.
+# It runs as you, without capabilities or new privileges, on a read-only root. The desktop's
+# time zone goes in as TZ, which the clock and the weather's fallback city follow; when the
+# zone changes, the container starts again with the new one.
 #
 #   framework-led-dashboard-docker           run in the foreground until SIGTERM
 #                                            (again when the LED Matrix ports change)
@@ -27,8 +29,10 @@ NETWORK=${LED_DASHBOARD_DOCKER_NETWORK:-framework-led-dashboard}
 IMAGE=${LED_DASHBOARD_IMAGE:-framework-led-dashboard:@VERSION@}
 MATRIX_USB_ID=32ac:0020  # Framework LED Matrix Input Module
 PORTS_CHANGED=3  # the daemon's exit status when a module turned up under a port it lacks
-SYSFS=${LED_DASHBOARD_SYSFS:-/sys}  # both moved only by the tests
+SYSFS=${LED_DASHBOARD_SYSFS:-/sys}  # these four moved only by the tests
 DEVICES=${LED_DASHBOARD_DEVICES:-/dev}
+LOCALTIME=${LED_DASHBOARD_LOCALTIME:-/etc/localtime}
+ZONE_CHECK_SECONDS=${LED_DASHBOARD_ZONE_CHECK_SECONDS:-60}
 
 uid=$(id -u)
 gid=$(id -g)
@@ -38,6 +42,7 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}/framework-led-dashboard
 state=${XDG_STATE_HOME:-$HOME/.local/state}/framework-led-dashboard
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/framework-led-dashboard
 COMMAND=()
+ZONE=  # the time zone the last command passes as TZ
 STOPPING=
 
 bind() {
@@ -77,10 +82,31 @@ time_zone() {
         return
     fi
     local target
-    target=$(readlink -f /etc/localtime 2>/dev/null) || return 0
+    target=$(readlink -f "$LOCALTIME" 2>/dev/null) || return 0
     if [[ "$target" == */zoneinfo/* ]]; then
         printf '%s' "${target#*/zoneinfo/}"
     fi
+}
+
+# watch_time_zone ZONE - run in the background beside the container: once the desktop's time
+# zone is no longer ZONE, stop the container, and main starts it again with the new zone.
+# A check every minute: systemd's PathChanged= does not see /etc/localtime replaced, as
+# timedatectl does, because it watches the file the link points to.
+watch_time_zone() {
+    local nap=
+    trap 'if [[ -n "$nap" ]]; then kill "$nap" 2>/dev/null || true; fi; exit 0' TERM
+    while true; do
+        # Its own stdio: one left behind by a TERM in the moment before $nap is set must
+        # not hold the service's output open.
+        sleep "$ZONE_CHECK_SECONDS" </dev/null >/dev/null 2>&1 &
+        nap=$!
+        wait "$nap" || true
+        nap=
+        if [[ "$(time_zone)" != "$1" ]]; then
+            docker stop "$NAME" >/dev/null 2>&1 || true
+            return
+        fi
+    done
 }
 
 build_command() {
@@ -99,7 +125,7 @@ build_command() {
         --env XDG_CACHE_HOME=/cache
         --env HOME=/tmp
         --env LED_DASHBOARD_RESTART_ON_NEW_PORT=1)
-    local ports port group socket zone
+    local ports port group socket
     mapfile -t ports < <(matrix_ports)
     for port in "${ports[@]}"; do
         COMMAND+=(--device "$DEVICES/$port:/dev/$port:rw")
@@ -112,9 +138,9 @@ build_command() {
             COMMAND+=("$(bind "$runtime/$socket" "$inside/$socket")")
         fi
     done
-    zone=$(time_zone)
-    if [[ -n "$zone" ]]; then
-        COMMAND+=(--env "TZ=$zone")
+    ZONE=$(time_zone)
+    if [[ -n "$ZONE" ]]; then
+        COMMAND+=(--env "TZ=$ZONE")
     fi
     COMMAND+=("$IMAGE" --run /config/config.toml)
 }
@@ -153,14 +179,25 @@ main() {
     # daemon, which blanks the panels and exits; the trap only keeps the loop from starting
     # the container again.
     trap 'STOPPING=1' TERM INT
-    local ports status
+    local ports status watcher
     while true; do
         ports=$(matrix_ports)
         build_command
         docker rm --force "$NAME" >/dev/null 2>&1 || true  # one left by a crash
+        watch_time_zone "$ZONE" &
+        watcher=$!
         status=0
         "${COMMAND[@]}" || status=$?
-        if [[ -n "$STOPPING" || $status -ne $PORTS_CHANGED ]]; then
+        kill "$watcher" 2>/dev/null || true
+        wait "$watcher" 2>/dev/null || true
+        if [[ -n "$STOPPING" ]]; then
+            return "$status"
+        fi
+        if [[ "$(time_zone)" != "$ZONE" ]]; then
+            printf 'Time zone changed to %s, starting again\n' "$(time_zone)" >&2
+            continue
+        fi
+        if [[ $status -ne $PORTS_CHANGED ]]; then
             return "$status"
         fi
         if [[ "$(matrix_ports)" == "$ports" ]]; then
